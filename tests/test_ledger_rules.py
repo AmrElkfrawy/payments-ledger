@@ -47,36 +47,76 @@ def test_adding_a_posting_to_a_committed_entry_is_rejected(db, accounts):
         db.commit()
 
 
-def test_changing_a_posting_amount_is_rejected(db, accounts):
+def test_updating_a_posting_is_rejected_immediately(db, accounts):
     (merchant, _), _, (external, _) = accounts[:3]
     insert_entry(db, [(external, "EGP", -100), (merchant, "EGP", 100)])
     db.commit()
 
+    # Even an edit that keeps the entry balanced (swapping the two amounts) is refused.
+    with pytest.raises(IntegrityError, match="postings are append-only: UPDATE"):
+        db.execute(text("UPDATE postings SET amount = -amount"))
+
+
+def test_deleting_a_posting_is_rejected_immediately(db, accounts):
+    (merchant, _), _, (external, _) = accounts[:3]
+    insert_entry(db, [(external, "EGP", -100), (merchant, "EGP", 100)])
+    db.commit()
+
+    with pytest.raises(IntegrityError, match="postings are append-only: DELETE"):
+        db.execute(text("DELETE FROM postings"))
+
+
+# Defense in depth: if the append-only trigger were ever dropped, the zero-sum check must still catch
+# edits that unbalance an entry. ALTER TABLE is transactional, so the failed commit re-enables the trigger.
+def disable_append_only(db):
+    db.execute(text("ALTER TABLE postings DISABLE TRIGGER postings_append_only"))
+
+
+def test_without_append_only_an_unbalancing_update_still_fails_at_commit(db, accounts):
+    (merchant, _), _, (external, _) = accounts[:3]
+    insert_entry(db, [(external, "EGP", -100), (merchant, "EGP", 100)])
+    db.commit()
+
+    disable_append_only(db)
     db.execute(text("UPDATE postings SET amount = 999 WHERE amount = 100"))
     with pytest.raises(IntegrityError, match="does not sum to zero"):
         db.commit()
 
 
-def test_moving_a_posting_to_another_entry_is_rejected(db, accounts):
+def test_without_append_only_moving_a_posting_still_fails_at_commit(db, accounts):
     (merchant, _), _, (external, _) = accounts[:3]
     first = insert_entry(db, [(external, "EGP", -100), (merchant, "EGP", 100)])
     second = insert_entry(db, [(external, "EGP", -7), (merchant, "EGP", 7)])
     db.commit()
 
+    disable_append_only(db)
     db.execute(text("UPDATE postings SET entry_id = :second WHERE entry_id = :first AND amount = 100"),
                {"first": first, "second": second})
     with pytest.raises(IntegrityError, match="does not sum to zero"):
         db.commit()
 
 
-def test_deleting_one_posting_is_rejected(db, accounts):
+def test_without_append_only_deleting_one_posting_still_fails_at_commit(db, accounts):
     (merchant, _), _, (external, _) = accounts[:3]
     insert_entry(db, [(external, "EGP", -100), (merchant, "EGP", 100)])
     db.commit()
 
+    disable_append_only(db)
     db.execute(text("DELETE FROM postings WHERE amount = 100"))
     with pytest.raises(IntegrityError, match="does not sum to zero"):
         db.commit()
+
+
+def test_overdrawing_an_account_directly_in_sql_is_rejected(db, accounts):
+    merchant, _ = accounts[0]
+    with pytest.raises(IntegrityError, match="ck_accounts_no_overdraft"):
+        db.execute(text("UPDATE accounts SET balance = -1, available = -1 WHERE id = :id"), {"id": merchant})
+
+
+def test_an_account_that_allows_negative_can_go_negative(db, accounts):
+    external, _ = accounts[2]
+    db.execute(text("UPDATE accounts SET balance = -1, available = -1 WHERE id = :id"), {"id": external})
+    db.commit()
 
 
 def test_posting_currency_must_match_the_account(db, accounts):

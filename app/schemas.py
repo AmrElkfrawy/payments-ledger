@@ -1,0 +1,49 @@
+"""Request and response bodies. Strict types: the API never guesses what a client meant."""
+
+from datetime import datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
+
+from app.money import BIGINT_MAX, Amount, Currency
+
+Id = Annotated[StrictInt, Field(gt=0, le=BIGINT_MAX)]
+
+
+class Request(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # a misspelled field is an error, not silently ignored
+
+
+class AccountCreate(Request):
+    currency: Currency
+    kind: Literal["merchant", "customer", "fees", "external"]
+    allow_negative: StrictBool = False
+
+
+class AccountOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    currency: str
+    kind: str
+    allow_negative: bool
+    balance: int
+    available: int
+    created_at: datetime
+
+
+class TransferCreate(Request):
+    from_account_id: Id
+    to_account_id: Id
+    amount: Amount
+    currency: Currency
+    description: str = Field(default="", max_length=500)
+
+
+class TransferOut(BaseModel):
+    id: int  # the journal entry id
+    from_account_id: int
+    to_account_id: int
+    amount: int
+    currency: str
+    description: str
