@@ -8,6 +8,14 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
 
+class ApiError(Exception):
+    """Raise anywhere (ledger, auth, endpoints) to answer with this status and error."""
+
+    def __init__(self, status: int, code: str, message: str, field: str | None = None):
+        super().__init__(message)
+        self.status, self.code, self.message, self.field = status, code, message, field
+
+
 def error_response(status: int, code: str, message: str, field: str | None = None) -> JSONResponse:
     return JSONResponse(
         status_code=status,
@@ -16,6 +24,10 @@ def error_response(status: int, code: str, message: str, field: str | None = Non
 
 
 def install_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(ApiError)
+    async def api_error(request, exc: ApiError):
+        return error_response(exc.status, exc.code, exc.message, exc.field)
+
     @app.exception_handler(HTTPException)
     async def http_error(request, exc: HTTPException):
         code = HTTPStatus(exc.status_code).phrase.lower().replace(" ", "_")  # 404 -> "not_found"
