@@ -67,6 +67,22 @@ class JournalEntry(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class IdempotencyKey(Base):
+    """A POST that already ran: same merchant + key gets this stored response instead of running again.
+
+    Saved in the same transaction as the work it describes, so the two exist together or not at all.
+    """
+
+    __tablename__ = "idempotency_keys"
+
+    merchant_id: Mapped[int] = mapped_column(ForeignKey("merchants.id"), primary_key=True)
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    request_hash: Mapped[str] = mapped_column(Text)  # SHA-256 of method, path and canonical JSON body
+    response_code: Mapped[int]
+    response_body: Mapped[str] = mapped_column(Text)  # text, not JSONB: replayed byte for byte
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Posting(Base):
     """One line of a journal entry. amount > 0 means money into the account (decision 0001)."""
 
