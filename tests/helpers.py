@@ -10,6 +10,17 @@ ACCOUNTS = [
 ]
 
 
+def create_merchant(conn, name="Test shop"):
+    return conn.execute(text("INSERT INTO merchants (name) VALUES (:n) RETURNING id"), {"n": name}).scalar_one()
+
+
+def create_account(conn, merchant_id, currency="EGP", kind="merchant", allow_negative=False):
+    return conn.execute(
+        text("INSERT INTO accounts (merchant_id, currency, kind, allow_negative) VALUES (:m, :c, :k, :n) RETURNING id"),
+        {"m": merchant_id, "c": currency, "k": kind, "n": allow_negative},
+    ).scalar_one()
+
+
 def insert_entry(conn, postings, kind="transfer"):
     """Insert a journal entry and its postings, WITHOUT committing. postings: [(account_id, currency, amount)]."""
     entry_id = conn.execute(

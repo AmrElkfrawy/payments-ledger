@@ -35,6 +35,7 @@ class Account(Base):
         UniqueConstraint("id", "currency"),
         CheckConstraint("currency ~ '^[A-Z]{3}$'", name="currency_iso"),
         CheckConstraint("kind IN ('merchant', 'customer', 'fees', 'external')", name="kind_valid"),
+        CheckConstraint("allow_negative OR available >= 0", name="no_overdraft"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)

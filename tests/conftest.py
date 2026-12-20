@@ -12,7 +12,7 @@ from sqlalchemy import text  # noqa: E402
 
 from app.db import engine  # noqa: E402
 from app.main import app  # noqa: E402
-from tests.helpers import ACCOUNTS  # noqa: E402
+from tests.helpers import ACCOUNTS, create_account, create_merchant  # noqa: E402
 
 # Quick by default; CI sets HYPOTHESIS_PROFILE=thorough for many more random cases.
 settings.register_profile("default", max_examples=50)
@@ -42,14 +42,8 @@ def db():
 @pytest.fixture
 def accounts(db):
     """One merchant with the ACCOUNTS layout. Returns [(account_id, currency), ...] in that order."""
-    merchant_id = db.execute(text("INSERT INTO merchants (name) VALUES ('Test shop') RETURNING id")).scalar_one()
-    result = []
-    for currency, kind, allow_negative in ACCOUNTS:
-        account_id = db.execute(
-            text("INSERT INTO accounts (merchant_id, currency, kind, allow_negative) "
-                 "VALUES (:m, :c, :k, :n) RETURNING id"),
-            {"m": merchant_id, "c": currency, "k": kind, "n": allow_negative},
-        ).scalar_one()
-        result.append((account_id, currency))
+    merchant_id = create_merchant(db)
+    result = [(create_account(db, merchant_id, currency, kind, allow_negative), currency)
+              for currency, kind, allow_negative in ACCOUNTS]
     db.commit()
     return result
