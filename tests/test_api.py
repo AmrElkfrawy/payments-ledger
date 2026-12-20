@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy import text
 
 from app.money import BIGINT_MAX
+from tests.helpers import post
 
 
 def error(response):
@@ -11,7 +12,7 @@ def error(response):
 
 
 def open_account(client, headers, **body):
-    response = client.post("/accounts", headers=headers, json={"currency": "EGP", "kind": "merchant", **body})
+    response = post(client, "/accounts", headers=headers, json={"currency": "EGP", "kind": "merchant", **body})
     assert response.status_code == 201, response.text
     return response.json()["id"]
 
@@ -50,7 +51,7 @@ def test_the_key_itself_is_never_stored(db, merchant):
 
 def test_create_and_read_an_account(client, merchant):
     _, headers = merchant
-    created = client.post("/accounts", headers=headers, json={"currency": "USD", "kind": "customer"})
+    created = post(client, "/accounts", headers=headers, json={"currency": "USD", "kind": "customer"})
     assert created.status_code == 201
     # balance, available and created_at come from database defaults: they must be in the response too
     assert created.json()["created_at"]
@@ -67,7 +68,7 @@ def test_create_and_read_an_account(client, merchant):
 ])
 def test_invalid_account_requests_are_422_with_the_field(client, merchant, body, field):
     _, headers = merchant
-    response = client.post("/accounts", headers=headers, json=body)
+    response = post(client, "/accounts", headers=headers, json=body)
     assert error(response) == (422, "validation_error")
     assert response.json()["error"]["field"] == field
 
@@ -92,7 +93,7 @@ def test_transfer_moves_money(client, merchant):
     bank = open_account(client, headers, kind="external", allow_negative=True)
     shop = open_account(client, headers)
 
-    response = client.post("/transfers", headers=headers, json={
+    response = post(client, "/transfers", headers=headers, json={
         "from_account_id": bank, "to_account_id": shop, "amount": 1050, "currency": "EGP", "description": "top-up"})
     assert response.status_code == 201, response.text
     assert response.json()["amount"] == 1050
@@ -103,7 +104,7 @@ def test_transfer_moves_money(client, merchant):
 def test_insufficient_funds_is_422_on_the_amount_field(client, merchant):
     _, headers = merchant
     shop, other = open_account(client, headers), open_account(client, headers)
-    response = client.post("/transfers", headers=headers, json={
+    response = post(client, "/transfers", headers=headers, json={
         "from_account_id": shop, "to_account_id": other, "amount": 1, "currency": "EGP"})
     assert response.json() == {"error": {"code": "insufficient_funds", "message": "Not enough available balance",
                                          "field": "amount"}}
@@ -114,7 +115,7 @@ def test_insufficient_funds_is_422_on_the_amount_field(client, merchant):
 def test_amount_must_be_a_whole_positive_number_of_minor_units(client, merchant, amount):
     _, headers = merchant
     shop, other = open_account(client, headers), open_account(client, headers)
-    response = client.post("/transfers", headers=headers, json={
+    response = post(client, "/transfers", headers=headers, json={
         "from_account_id": shop, "to_account_id": other, "amount": amount, "currency": "EGP"})
     assert error(response) == (422, "validation_error")
     assert response.json()["error"]["field"] == "amount"
@@ -126,13 +127,13 @@ def test_cannot_move_money_out_of_another_merchants_account(client, merchant, ot
     their_bank = open_account(client, theirs, kind="external", allow_negative=True)
     my_shop = open_account(client, mine)
 
-    response = client.post("/transfers", headers=mine, json={
+    response = post(client, "/transfers", headers=mine, json={
         "from_account_id": their_bank, "to_account_id": my_shop, "amount": 1_000_000, "currency": "EGP"})
     assert error(response) == (404, "account_not_found")
     assert client.get(f"/accounts/{my_shop}", headers=mine).json()["balance"] == 0
 
 
 def test_transfer_without_a_key_is_401(client, merchant):
-    response = client.post("/transfers", json={
+    response = post(client, "/transfers", json={
         "from_account_id": 1, "to_account_id": 2, "amount": 1, "currency": "EGP"})
     assert error(response) == (401, "unauthorized")

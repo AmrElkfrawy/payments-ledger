@@ -1,3 +1,5 @@
+import uuid
+
 from sqlalchemy import text
 
 from app.merchants import new_api_key
@@ -39,3 +41,8 @@ def insert_entry(conn, postings, kind="transfer"):
         [{"e": entry_id, "a": account_id, "c": currency, "x": amount} for account_id, currency, amount in postings],
     )
     return entry_id
+
+
+def post(client, path, headers=None, json=None, key=None):
+    """POST through the API with an Idempotency-Key: a fresh random one unless `key` is given."""
+    return client.post(path, headers={**(headers or {}), "Idempotency-Key": key or str(uuid.uuid4())}, json=json)
