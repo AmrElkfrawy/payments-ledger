@@ -1,0 +1,10 @@
+__pycache__/
+.pytest_cache/
+.venv/
+.env
+
+# Private notes, not part of the public repo
+PLAN.md
+CLAUDE.md
+private/
+.hypothesis/
