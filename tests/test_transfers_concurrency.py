@@ -7,7 +7,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from app.db import engine
-from app.ledger import LedgerError, transfer
+from app.errors import ApiError
+from app.ledger import transfer
 from tests.helpers import create_account, create_merchant
 
 THREADS = 50
@@ -43,7 +44,7 @@ def test_concurrent_transfers_lose_nothing_and_never_deadlock(db):
                     session.commit()
                 with lock:
                     done[0] += 1
-            except LedgerError as error:  # an assert here would only kill this thread, not fail the test
+            except ApiError as error:  # an assert here would only kill this thread, not fail the test
                 with lock:
                     if error.code == "insufficient_funds":
                         refused[0] += 1

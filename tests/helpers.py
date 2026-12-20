@@ -1,5 +1,7 @@
 from sqlalchemy import text
 
+from app.merchants import new_api_key
+
 # Fixed account layout used by the ledger tests: index -> (currency, kind, allow_negative).
 ACCOUNTS = [
     ("EGP", "merchant", False),
@@ -11,7 +13,11 @@ ACCOUNTS = [
 
 
 def create_merchant(conn, name="Test shop"):
-    return conn.execute(text("INSERT INTO merchants (name) VALUES (:n) RETURNING id"), {"n": name}).scalar_one()
+    _, prefix, key_hash = new_api_key()
+    return conn.execute(
+        text("INSERT INTO merchants (name, api_key_prefix, api_key_hash) VALUES (:n, :p, :h) RETURNING id"),
+        {"n": name, "p": prefix, "h": key_hash},
+    ).scalar_one()
 
 
 def create_account(conn, merchant_id, currency="EGP", kind="merchant", allow_negative=False):

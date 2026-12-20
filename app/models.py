@@ -25,6 +25,9 @@ class Merchant(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     name: Mapped[str] = mapped_column(Text)
+    # The key itself is never stored: only a short public prefix to find the row, and a hash to check it.
+    api_key_prefix: Mapped[str] = mapped_column(Text, unique=True)
+    api_key_hash: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

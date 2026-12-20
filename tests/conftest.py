@@ -9,7 +9,9 @@ from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import text  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
 
+from app import merchants  # noqa: E402
 from app.db import engine  # noqa: E402
 from app.main import app  # noqa: E402
 from tests.helpers import ACCOUNTS, create_account, create_merchant  # noqa: E402
@@ -37,6 +39,24 @@ def db():
         yield conn
     with engine.begin() as conn:
         conn.execute(text("TRUNCATE merchants, accounts, journal_entries, postings RESTART IDENTITY CASCADE"))
+
+
+def api_merchant(name):
+    """A merchant created the real way. Returns (merchant_id, request headers carrying its API key)."""
+    with Session(engine) as session:
+        created, key = merchants.create_merchant(session, name)
+        session.commit()
+        return created.id, {"Authorization": f"Bearer {key}"}
+
+
+@pytest.fixture
+def merchant(db):
+    return api_merchant("API shop")
+
+
+@pytest.fixture
+def other_merchant(db):
+    return api_merchant("Other shop")
 
 
 @pytest.fixture

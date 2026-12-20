@@ -3,7 +3,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.db import engine
-from app.ledger import LedgerError, transfer
+from app.errors import ApiError
+from app.ledger import transfer
 from tests.helpers import create_account, create_merchant
 
 MERCHANT = 1  # the `accounts` fixture's merchant (ids restart at 1 for every test)
@@ -47,7 +48,7 @@ def test_insufficient_funds_writes_nothing(db, accounts):
     (merchant, _), (fees, _), (external, _) = accounts[:3]
     move(external, merchant, 100)
 
-    with pytest.raises(LedgerError) as error:
+    with pytest.raises(ApiError) as error:
         move(merchant, fees, 101)
     assert (error.value.status, error.value.code) == (422, "insufficient_funds")
     assert balances(db, merchant, fees) == [(100, 100), (0, 0)]
@@ -68,21 +69,21 @@ def test_another_merchants_account_is_not_found(db, accounts):
 
     for from_id, to_id, as_merchant in [(merchant, theirs, MERCHANT), (theirs, merchant, MERCHANT),
                                         (merchant, theirs, other_merchant)]:
-        with pytest.raises(LedgerError) as error:
+        with pytest.raises(ApiError) as error:
             move(from_id, to_id, 1, merchant_id=as_merchant)
         assert (error.value.status, error.value.code) == (404, "account_not_found")
 
 
 def test_unknown_account_is_not_found(db, accounts):
     merchant, _ = accounts[0]
-    with pytest.raises(LedgerError) as error:
+    with pytest.raises(ApiError) as error:
         move(merchant, 999_999, 1)
     assert error.value.code == "account_not_found"
 
 
 def test_same_account_is_rejected(db, accounts):
     merchant, _ = accounts[0]
-    with pytest.raises(LedgerError) as error:
+    with pytest.raises(ApiError) as error:
         move(merchant, merchant, 1)
     assert error.value.code == "same_account"
 
@@ -90,7 +91,7 @@ def test_same_account_is_rejected(db, accounts):
 @pytest.mark.parametrize("currency, to_index", [("EGP", 3), ("USD", 1)])
 def test_currency_must_match_both_accounts(db, accounts, currency, to_index):
     (external, _), (target, _) = accounts[2], accounts[to_index]
-    with pytest.raises(LedgerError) as error:
+    with pytest.raises(ApiError) as error:
         move(external, target, 1, currency=currency)
     assert error.value.code == "currency_mismatch"
 
@@ -98,6 +99,6 @@ def test_currency_must_match_both_accounts(db, accounts, currency, to_index):
 @pytest.mark.parametrize("amount", [0, -5, 10.5, True, "10"])
 def test_amount_must_be_a_positive_integer(db, accounts, amount):
     (merchant, _), _, (external, _) = accounts[:3]
-    with pytest.raises(LedgerError) as error:
+    with pytest.raises(ApiError) as error:
         move(external, merchant, amount)
     assert error.value.code == "invalid_amount"

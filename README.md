@@ -76,28 +76,34 @@ flowchart LR
 There is no message broker: PostgreSQL is the queue (`FOR UPDATE SKIP LOCKED`), so an event
 can never get out of sync with the money it describes.
 
-## API (planned)
+## API
 
-All requests use `Authorization: Bearer <api key>`. All `POST` requests require an
-`Idempotency-Key` header. Every error has the same shape:
+All requests use `Authorization: Bearer <api key>`. All `POST` requests will require an
+`Idempotency-Key` header (in progress). Every error has the same shape:
 
 ```json
 {"error": {"code": "insufficient_funds", "message": "...", "field": "amount"}}
 ```
 
-| Method | Path | Purpose |
-|---|---|---|
-| POST | `/accounts` | Open an account (currency, kind) |
-| GET | `/accounts/{id}` | Balance and available amount |
-| GET | `/accounts/{id}/entries` | Entry history, cursor-paginated |
-| POST | `/transfers` | Move money between two accounts |
-| POST | `/holds` | Reserve money (authorize) |
-| POST | `/holds/{id}/capture` | Move held money, fully or partially |
-| POST | `/holds/{id}/void` | Release a hold |
-| POST | `/refunds` | Refund all or part of a captured payment |
-| POST | `/webhook-endpoints` | Register a URL for events |
-| GET | `/events` | Events sent to this merchant |
-| POST | `/webhook-deliveries/{id}/replay` | Re-send a failed delivery |
+| Method | Path | Purpose | Status |
+|---|---|---|---|
+| POST | `/accounts` | Open an account (currency, kind) | Available |
+| GET | `/accounts/{id}` | Balance and available amount | Available |
+| POST | `/transfers` | Move money between two accounts | Available |
+| GET | `/accounts/{id}/entries` | Entry history, cursor-paginated | Planned |
+| POST | `/holds` | Reserve money (authorize) | Planned |
+| POST | `/holds/{id}/capture` | Move held money, fully or partially | Planned |
+| POST | `/holds/{id}/void` | Release a hold | Planned |
+| POST | `/refunds` | Refund all or part of a captured payment | Planned |
+| POST | `/webhook-endpoints` | Register a URL for events | Planned |
+| GET | `/events` | Events sent to this merchant | Planned |
+| POST | `/webhook-deliveries/{id}/replay` | Re-send a failed delivery | Planned |
+
+Amounts are integers in minor units (`1050` = 10.50 EGP). Fractional amounts such as `10.5`, and even
+`10.0`, are rejected rather than rounded.
+
+API keys look like `ldg_<prefix>_<secret>`. Only the prefix and a SHA-256 hash are stored; the key is
+shown once, when the merchant is created.
 
 Merchants can only see their own data: a request for another merchant's resource returns 404.
 
@@ -108,7 +114,7 @@ should reject timestamps older than 5 minutes.
 ## Tech stack
 
 Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2 (sync), Alembic, PostgreSQL 16, pytest,
-Docker Compose, GitHub Actions. Planned: Hypothesis, Prometheus, k6.
+Hypothesis, Docker Compose, GitHub Actions. Planned: Prometheus, k6.
 
 SQLAlchemy is used synchronously on purpose: row locks and transactions are easier to reason
 about, and FastAPI runs sync endpoints in a thread pool.
@@ -123,6 +129,21 @@ docker compose run --rm api alembic upgrade head   # apply migrations
 docker compose run --rm api pytest                 # run the tests
 ```
 
+Try it:
+
+```bash
+docker compose run --rm api python -m app.create_merchant "My shop"   # prints an API key once
+export KEY=ldg_...
+
+curl -X POST localhost:8000/accounts -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+     -d '{"currency": "EGP", "kind": "external", "allow_negative": true}'      # id 1: money from outside
+curl -X POST localhost:8000/accounts -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+     -d '{"currency": "EGP", "kind": "merchant"}'                             # id 2
+curl -X POST localhost:8000/transfers -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+     -d '{"from_account_id": 1, "to_account_id": 2, "amount": 1050, "currency": "EGP"}'
+curl localhost:8000/accounts/2 -H "Authorization: Bearer $KEY"                  # balance: 1050
+```
+
 - API docs: http://localhost:8000/docs
 - Health check: http://localhost:8000/health
 - PostgreSQL from the host: `localhost:5433`, user, password and database `ledger`
@@ -131,17 +152,21 @@ docker compose run --rm api pytest                 # run the tests
 ## Testing
 
 Tests run against a real PostgreSQL in Docker, never SQLite or a mocked session, because
-locks, constraints and triggers are what is being tested. Planned on top of unit tests:
+locks, constraints and triggers are what is being tested.
 
-- **Property tests** (Hypothesis): random sequences of transfers, holds, captures and
-  refunds; after every step the books balance and no account is overdrawn.
-- **Concurrency tests**: many threads with their own connections on a few accounts; final
-  balances are exact, with no lost updates and no deadlocks.
+- **Database rule tests**: unbalanced entries, edited or deleted postings, wrong-currency
+  postings and overdrafts written directly in SQL are all rejected.
+- **Property tests** (Hypothesis): random journal entries, half deliberately unbalanced;
+  only balanced ones commit, and the books always sum to zero. CI runs the thorough profile.
+- **Concurrency tests**: 50 threads with their own connections make 1,000 random transfers
+  between 5 accounts; no errors, no deadlocks, every balance equals the sum of its postings.
+- **API tests**: API keys, merchant isolation (404 for other merchants' data), validation.
+
+Planned:
+
 - **Idempotency race**: identical requests sent at the same moment create exactly one entry.
 - **Webhook chaos**: a receiver that fails and times out at random still gets every event,
   and nothing is sent for rolled-back work.
-- **Database rule tests**: unbalanced entries, edited postings and overdrafts written
-  directly in SQL are all rejected.
 
 ## Project layout
 
@@ -156,9 +181,10 @@ docker/              Database init script (creates the test database)
 ## Roadmap
 
 - [x] Project skeleton: Docker Compose, FastAPI, Alembic, CI, shared error format
-- [ ] Accounts, journal entries, postings, zero-sum trigger
-- [ ] Transfers with ordered locks and overdraft protection
-- [ ] Merchants, API keys, merchant scoping, idempotency keys
+- [x] Accounts, journal entries, postings, zero-sum trigger
+- [x] Transfers with ordered locks, overdraft protection, append-only postings
+- [x] Merchants, API keys, merchant scoping
+- [ ] Idempotency keys
 - [ ] Holds, captures, voids, refunds, reversals
 - [ ] Transactional outbox, webhook worker, signing, retries, replay
 - [ ] Reconciliation job
