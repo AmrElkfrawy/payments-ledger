@@ -58,6 +58,9 @@ class JournalEntry(Base):
         CheckConstraint(
             "kind IN ('transfer', 'hold', 'capture', 'void', 'refund', 'reversal')", name="kind_valid"
         ),
+        # A reversal always names the entry it undoes, and only a reversal does.
+        CheckConstraint("(kind = 'reversal') = (reverses_entry_id IS NOT NULL)", name="reversal_names_entry"),
+        UniqueConstraint("reverses_entry_id"),  # an entry can be reversed once (NULLs don't collide)
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
@@ -94,6 +97,20 @@ class Hold(Base):
     status: Mapped[str] = mapped_column(Text, server_default="active")
     captured_amount: Mapped[int | None] = mapped_column(BigInteger)
     capture_entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Refund(Base):
+    """Money given back from a captured hold. All refunds of a hold together never exceed what was captured:
+    a trigger in the migration checks it while holding the hold's row lock."""
+
+    __tablename__ = "refunds"
+    __table_args__ = (CheckConstraint("amount > 0", name="amount_positive"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    hold_id: Mapped[int] = mapped_column(ForeignKey("holds.id"), index=True)
+    amount: Mapped[int] = mapped_column(BigInteger)
+    entry_id: Mapped[int] = mapped_column(ForeignKey("journal_entries.id"), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
