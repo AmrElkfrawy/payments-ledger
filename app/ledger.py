@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.errors import ApiError
-from app.models import Account, JournalEntry, Posting
+from app.models import Account, Hold, JournalEntry, Posting
 
 
 def transfer(session: Session, merchant_id: int, from_id: int, to_id: int, amount: int, currency: str,
@@ -23,6 +23,75 @@ def transfer(session: Session, merchant_id: int, from_id: int, to_id: int, amoun
         raise ApiError(422, "insufficient_funds", "Not enough available balance", "amount")
 
     return post_entry(session, merchant_id, "transfer", source, target, amount, description)
+
+
+def create_hold(session: Session, merchant_id: int, account_id: int, amount: int, currency: str) -> Hold:
+    """Reserve `amount` on the account: `available` drops, `balance` stays. No money moves, so no entry."""
+    check_amount(amount)
+    account = lock_accounts(session, merchant_id, account_id)[account_id]
+    if account.currency != currency:
+        raise ApiError(422, "currency_mismatch", "The account is not in the hold currency", "currency")
+    if not account.allow_negative and account.available < amount:
+        raise ApiError(422, "insufficient_funds", "Not enough available balance", "amount")
+
+    account.available -= amount
+    hold = Hold(account_id=account.id, currency=currency, amount=amount)
+    session.add(hold)
+    session.flush()
+    return hold
+
+
+def capture_hold(session: Session, merchant_id: int, hold_id: int, to_account_id: int,
+                 amount: int | None = None) -> Hold:
+    """Move `amount` (default: all of it) of an active hold to another account; release the rest."""
+    hold = _lock_active_hold(session, merchant_id, hold_id)
+    amount = hold.amount if amount is None else amount
+    check_amount(amount)
+    if amount > hold.amount:
+        raise ApiError(422, "invalid_amount", "Cannot capture more than the hold", "amount")
+    if to_account_id == hold.account_id:
+        raise ApiError(422, "same_account", "Cannot capture to the held account", "to_account_id")
+
+    accounts = lock_accounts(session, merchant_id, hold.account_id, to_account_id)
+    source, target = accounts[hold.account_id], accounts[to_account_id]
+    if target.currency != hold.currency:
+        raise ApiError(422, "currency_mismatch", "The target account is not in the hold currency", "to_account_id")
+
+    source.available += hold.amount  # release the whole reservation, then move only what is captured
+    entry_id = post_entry(session, merchant_id, "capture", source, target, amount)
+    hold.status, hold.captured_amount, hold.capture_entry_id = "captured", amount, entry_id
+    session.flush()
+    return hold
+
+
+def void_hold(session: Session, merchant_id: int, hold_id: int) -> Hold:
+    """Release an active hold: `available` goes back up, nothing moves."""
+    hold = _lock_active_hold(session, merchant_id, hold_id)
+    account = lock_accounts(session, merchant_id, hold.account_id)[hold.account_id]
+    account.available += hold.amount
+    hold.status = "voided"
+    session.flush()
+    return hold
+
+
+def _lock_active_hold(session: Session, merchant_id: int, hold_id: int) -> Hold:
+    """Lock the merchant's hold (FOR UPDATE OF holds only) and check it is still active.
+
+    Lock order everywhere: the hold first, then accounts by id. Nothing locks an account and then a hold,
+    so the two kinds of lock can never wait on each other in a circle.
+    """
+    hold = session.scalar(
+        select(Hold)
+        .join(Account, Account.id == Hold.account_id)
+        .where(Hold.id == hold_id, Account.merchant_id == merchant_id)
+        .with_for_update(of=Hold)
+    )
+    if hold is None:
+        raise ApiError(404, "hold_not_found", "Hold not found")
+    # Checked after the lock: a second capture waiting here sees the first one's result, not a stale "active".
+    if hold.status != "active":
+        raise ApiError(409, "hold_not_active", f"Hold is already {hold.status}")
+    return hold
 
 
 def check_amount(amount: object, field: str = "amount") -> None:
