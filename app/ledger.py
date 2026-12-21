@@ -109,6 +109,43 @@ def refund_hold(session: Session, merchant_id: int, hold_id: int, amount: int | 
     return refund
 
 
+def reverse_entry(session: Session, merchant_id: int, entry_id: int) -> JournalEntry:
+    """Undo a transfer with a new entry of opposite postings. History is never edited, only added to."""
+    entry = session.scalar(
+        select(JournalEntry)
+        .where(JournalEntry.id == entry_id, JournalEntry.merchant_id == merchant_id)
+        # FOR NO KEY UPDATE: a second reversal of this entry waits here, but rows that only reference the
+        # entry (its postings, a refund of a capture) aren't blocked, as they would be by FOR UPDATE.
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    if entry is None:
+        raise ApiError(404, "entry_not_found", "Entry not found")
+    if entry.kind != "transfer":  # a capture is undone by a refund; reversing a reversal would just redo it
+        raise ApiError(422, "not_reversible", f"Only transfers can be reversed, this entry is a {entry.kind}")
+    # Checked after the lock, like a hold's status. The unique index on reverses_entry_id is the final guard.
+    if session.scalar(select(JournalEntry.id).where(JournalEntry.reverses_entry_id == entry.id)) is not None:
+        raise ApiError(409, "already_reversed", "This entry has already been reversed")
+
+    postings = session.scalars(select(Posting).where(Posting.entry_id == entry.id).order_by(Posting.id)).all()
+    accounts = lock_accounts(session, merchant_id, *{posting.account_id for posting in postings})
+    for posting in postings:  # an account that received money gives it back: it must still have it
+        account = accounts[posting.account_id]
+        if posting.amount > 0 and not account.allow_negative and account.available < posting.amount:
+            raise ApiError(422, "insufficient_funds", "An account this transfer paid into no longer has the money")
+
+    reversal = JournalEntry(merchant_id=merchant_id, kind="reversal", reverses_entry_id=entry.id)
+    session.add(reversal)
+    session.flush()
+    for posting in postings:
+        session.add(Posting(entry_id=reversal.id, account_id=posting.account_id, currency=posting.currency,
+                            amount=-posting.amount))
+        accounts[posting.account_id].balance -= posting.amount
+        accounts[posting.account_id].available -= posting.amount
+    session.flush()
+    return reversal
+
+
 def _lock_active_hold(session: Session, merchant_id: int, hold_id: int) -> Hold:
     hold = _lock_hold(session, merchant_id, hold_id)
     # Checked after the lock: a second capture waiting here sees the first one's result, not a stale "active".

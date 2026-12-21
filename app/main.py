@@ -7,12 +7,12 @@ from sqlalchemy.orm import Session
 from app.db import get_session
 from app.errors import ApiError, install_error_handlers
 from app.idempotency import request_fingerprint, run_once
-from app.ledger import capture_hold, create_hold, refund_hold, transfer, void_hold
+from app.ledger import capture_hold, create_hold, refund_hold, reverse_entry, transfer, void_hold
 from app.merchants import current_merchant
 from app.models import Account, Merchant
 from app.money import BIGINT_MAX
 from app.schemas import (AccountCreate, AccountOut, HoldCapture, HoldCreate, HoldOut, RefundCreate, RefundOut,
-                         TransferCreate, TransferOut)
+                         ReversalOut, TransferCreate, TransferOut)
 
 app = FastAPI(title="Ledger")
 install_error_handlers(app)
@@ -87,5 +87,13 @@ def post_void(hold_id: PathId, merchant: CurrentMerchant, session: DbSession, fi
 def post_refund(body: RefundCreate, merchant: CurrentMerchant, session: DbSession, fingerprint: Fingerprint):
     def work():
         return RefundOut.model_validate(refund_hold(session, merchant.id, body.hold_id, body.amount))
+
+    return run_once(session, merchant.id, fingerprint, 201, work)
+
+
+@app.post("/entries/{entry_id}/reverse", status_code=201, response_model=ReversalOut)
+def post_reversal(entry_id: PathId, merchant: CurrentMerchant, session: DbSession, fingerprint: Fingerprint):
+    def work():
+        return ReversalOut.model_validate(reverse_entry(session, merchant.id, entry_id))
 
     return run_once(session, merchant.id, fingerprint, 201, work)
