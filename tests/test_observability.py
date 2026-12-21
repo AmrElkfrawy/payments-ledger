@@ -8,10 +8,11 @@ import pytest
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 import app.main
-from app.db import engine
+from app.db import SessionLocal, engine
 from app.logs import JsonFormatter
 from app.main import app as api
 from app.reconcile import reconcile
@@ -73,6 +74,13 @@ def test_api_keys_never_reach_the_logs(client, merchant, log_lines):
 
     secret = headers["Authorization"].removeprefix("Bearer ")
     assert log_lines() and not any(secret in json.dumps(line) for line in log_lines())
+
+
+def test_database_errors_never_carry_the_values_sent():
+    secret = "whsec_fake_but_secret"
+    with SessionLocal() as session, pytest.raises(DBAPIError) as error:
+        session.execute(text("SELECT 1 / 0, CAST(:value AS text)"), {"value": secret})  # fails, without echoing it
+    assert secret not in str(error.value)  # this text is what an unhandled error writes to the logs
 
 
 def test_an_unhandled_error_is_logged_with_its_traceback(shop, log_lines, monkeypatch):
