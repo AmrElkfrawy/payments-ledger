@@ -278,6 +278,31 @@ def endpoint_ids(db):
     return db.scalars(text("SELECT id FROM webhook_endpoints")).all()
 
 
+def test_a_crash_mid_batch_keeps_the_deliveries_already_sent(client, db, setup, monkeypatch):
+    shop, receiver, _ = setup
+    for _ in range(3):
+        pay(client, shop)
+    with SessionLocal() as session:
+        worker.fan_out(session)
+    total = len(deliveries(db))
+
+    real_send, sent = worker.send, []
+
+    def send_then_die(*args):
+        if len(sent) == 2:
+            raise RuntimeError("worker killed")  # the process dies before recording the third delivery
+        sent.append(args)
+        return real_send(*args)
+
+    monkeypatch.setattr(worker, "send", send_then_die)
+    with SessionLocal() as session, pytest.raises(RuntimeError):
+        worker.deliver_due(session)
+
+    statuses = [row.status for row in deliveries(db)]
+    assert statuses.count("succeeded") == 2  # committed one by one: a restart won't send these two again
+    assert statuses.count("pending") == total - 2
+
+
 def test_backoff_doubles_with_full_jitter_and_is_capped():
     for attempts in (1, 2, 5, 30):
         ceiling = min(worker.MAX_DELAY, worker.BASE_DELAY * 2 ** (attempts - 1))

@@ -7,8 +7,8 @@ A loop with two jobs, each in its own transaction:
 Rows are claimed with SELECT ... FOR UPDATE SKIP LOCKED, so any number of workers can run side by side: each one
 skips rows another worker holds instead of waiting for them or taking them twice.
 
-Delivery is AT LEAST ONCE. The delivery row stays locked while its request is in flight and is only marked done
-when the transaction commits. If the worker dies after the receiver got the request but before the commit, the
+Delivery is AT LEAST ONCE. Each delivery gets its own transaction: the row stays locked while its request is in
+flight and is only marked done when that transaction commits. If the worker dies after the receiver got the request but before the commit, the
 delivery is still pending and gets sent again. Receivers dedupe on the event id (Ledger-Event-Id header).
 """
 
@@ -78,17 +78,28 @@ def fan_out(session: Session, limit: int = 100) -> int:
 
 
 def deliver_due(session: Session, limit: int = BATCH) -> int:
-    """Send deliveries whose time has come. Returns how many were attempted."""
-    rows = session.execute(
-        select(WebhookDelivery, OutboxEvent, WebhookEndpoint)
-        .join(OutboxEvent, OutboxEvent.id == WebhookDelivery.event_id)
-        .join(WebhookEndpoint, WebhookEndpoint.id == WebhookDelivery.endpoint_id)
-        .where(WebhookDelivery.status == "pending", WebhookDelivery.next_attempt_at <= func.now())
-        .order_by(WebhookDelivery.next_attempt_at)
-        .limit(limit)
-        .with_for_update(of=WebhookDelivery, skip_locked=True)
-    ).all()
-    for delivery, event, endpoint in rows:
+    """Send up to `limit` due deliveries, ONE PER TRANSACTION. Returns how many were attempted.
+
+    Committing after each send means a crash re-sends only the delivery that was in flight, not every one sent
+    earlier in the batch, and a replay waiting on a row's lock waits for one request, not for twenty.
+    """
+    attempted: list[int] = []
+    while len(attempted) < limit:
+        row = session.execute(
+            select(WebhookDelivery, OutboxEvent, WebhookEndpoint)
+            .join(OutboxEvent, OutboxEvent.id == WebhookDelivery.event_id)
+            .join(WebhookEndpoint, WebhookEndpoint.id == WebhookDelivery.endpoint_id)
+            .where(WebhookDelivery.status == "pending", WebhookDelivery.next_attempt_at <= func.now(),
+                   WebhookDelivery.id.not_in(attempted))  # at most one attempt per delivery per call
+            .order_by(WebhookDelivery.next_attempt_at)
+            .limit(1)
+            .with_for_update(of=WebhookDelivery, skip_locked=True)
+            .execution_options(populate_existing=True)
+        ).first()
+        if row is None:
+            break
+        delivery, event, endpoint = row
+        attempted.append(delivery.id)
         status_code, error = send(endpoint.url, endpoint.secret, event)
         delivery.attempts += 1
         delivery.last_status_code, delivery.last_error = status_code, error
@@ -103,8 +114,8 @@ def deliver_due(session: Session, limit: int = BATCH) -> int:
         log.info("webhook delivery", extra={"delivery_id": delivery.id, "event_id": event.id,
                                             "attempt": delivery.attempts, "status_code": status_code,
                                             "result": delivery.status, "error": error})
-    session.commit()
-    return len(rows)
+        session.commit()
+    return len(attempted)
 
 
 def event_body(event: OutboxEvent) -> str:
@@ -160,7 +171,7 @@ def main() -> None:
     start_http_server(int(os.environ.get("WORKER_METRICS_PORT", "9100")))  # GET :9100/metrics
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, lambda *_: stop.set())  # finish the current batch, then exit
+        signal.signal(sig, lambda *_: stop.set())  # finish the current loop, then exit
     log.info("worker started")
     run_forever(stop)
     log.info("worker stopped")
