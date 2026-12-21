@@ -172,6 +172,22 @@ class WebhookDelivery(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ReconciliationReport(Base):
+    """One run of the reconciliation job: what it checked and every mismatch it found."""
+
+    __tablename__ = "reconciliation_reports"
+    __table_args__ = (
+        CheckConstraint("mismatch_count = jsonb_array_length(mismatches)", name="count_matches_list"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.clock_timestamp())
+    accounts_checked: Mapped[int] = mapped_column(Integer)
+    mismatch_count: Mapped[int] = mapped_column(Integer)
+    mismatches: Mapped[list] = mapped_column(JSONB)
+
+
 class IdempotencyKey(Base):
     """A POST that already ran: same merchant + key gets this stored response instead of running again.
 
