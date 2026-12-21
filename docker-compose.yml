@@ -1,6 +1,8 @@
 services:
   db:
     image: postgres:16
+    # 200, not the default 100: api (20) + api-prod (4 x 10) + worker + the 50-thread tests can all run at once.
+    command: postgres -c max_connections=200
     environment:
       POSTGRES_USER: ledger
       POSTGRES_PASSWORD: ledger # local dev only, not a secret
@@ -18,7 +20,7 @@ services:
 
   api:
     build: .
-    command: uvicorn app.main:app --host 0.0.0.0 --reload
+    command: uvicorn app.main:app --host 0.0.0.0 --reload --no-access-log
     environment:
       DATABASE_URL: postgresql+psycopg://ledger:ledger@db:5432/ledger
       TEST_DATABASE_URL: postgresql+psycopg://ledger:ledger@db:5432/ledger_test
@@ -29,6 +31,56 @@ services:
     depends_on:
       db:
         condition: service_healthy
+
+  api-prod: # production-like: 4 processes, no reload. docker compose --profile prod up -d api-prod
+    build: .
+    profiles: [prod]
+    # Each process gets DB_POOL_SIZE connections: 4 x 10 = 40, well under Postgres' default limit of 100.
+    command: >
+      sh -c "rm -rf /tmp/metrics && mkdir -p /tmp/metrics &&
+             exec uvicorn app.main:app --host 0.0.0.0 --workers 4 --no-access-log"
+    environment:
+      DATABASE_URL: postgresql+psycopg://ledger:ledger@db:5432/ledger
+      DB_POOL_SIZE: "10"
+      PROMETHEUS_MULTIPROC_DIR: /tmp/metrics # counters add up across the 4 processes
+    ports:
+      - "8001:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    build: .
+    command: python -m app.worker
+    environment:
+      DATABASE_URL: postgresql+psycopg://ledger:ledger@db:5432/ledger
+    ports:
+      - "9100:9100" # worker metrics
+    volumes:
+      - .:/code
+    depends_on:
+      db:
+        condition: service_healthy
+
+  prometheus: # optional: docker compose --profile monitoring up
+    image: prom/prometheus:latest
+    profiles: [monitoring]
+    volumes:
+      - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on: [api, worker]
+
+  k6: # load tests: loadtest/run.sh
+    image: grafana/k6:latest
+    working_dir: /scripts
+    profiles: [load]
+    environment:
+      BASE_URL: http://api:8000
+    volumes:
+      - ./loadtest:/scripts:ro
+      - ./loadtest/results:/results
+    depends_on: [api]
 
 volumes:
   pgdata:

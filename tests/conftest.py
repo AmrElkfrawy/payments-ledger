@@ -38,7 +38,7 @@ def db():
     with engine.connect() as conn:
         yield conn
     with engine.begin() as conn:
-        conn.execute(text("TRUNCATE merchants, accounts, journal_entries, postings RESTART IDENTITY CASCADE"))
+        conn.execute(text("TRUNCATE merchants, accounts, journal_entries, postings, reconciliation_reports RESTART IDENTITY CASCADE"))
 
 
 def api_merchant(name):
