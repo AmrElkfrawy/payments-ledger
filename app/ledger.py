@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.errors import ApiError
 from app.models import Account, Hold, JournalEntry, Posting, Refund
+from app.outbox import emit
 
 
 def transfer(session: Session, merchant_id: int, from_id: int, to_id: int, amount: int, currency: str,
@@ -22,7 +23,10 @@ def transfer(session: Session, merchant_id: int, from_id: int, to_id: int, amoun
     if not source.allow_negative and source.available < amount:
         raise ApiError(422, "insufficient_funds", "Not enough available balance", "amount")
 
-    return post_entry(session, merchant_id, "transfer", source, target, amount, description)
+    entry_id = post_entry(session, merchant_id, "transfer", source, target, amount, description)
+    emit(session, merchant_id, "transfer.created", {"entry_id": entry_id, "from_account_id": from_id,
+         "to_account_id": to_id, "amount": amount, "currency": currency, "description": description})
+    return entry_id
 
 
 def create_hold(session: Session, merchant_id: int, account_id: int, amount: int, currency: str) -> Hold:
@@ -38,6 +42,8 @@ def create_hold(session: Session, merchant_id: int, account_id: int, amount: int
     hold = Hold(account_id=account.id, currency=currency, amount=amount)
     session.add(hold)
     session.flush()
+    emit(session, merchant_id, "hold.created", {"hold_id": hold.id, "account_id": account.id, "amount": amount,
+         "currency": currency})
     return hold
 
 
@@ -61,6 +67,8 @@ def capture_hold(session: Session, merchant_id: int, hold_id: int, to_account_id
     entry_id = post_entry(session, merchant_id, "capture", source, target, amount)
     hold.status, hold.captured_amount, hold.capture_entry_id = "captured", amount, entry_id
     session.flush()
+    emit(session, merchant_id, "hold.captured", {"hold_id": hold.id, "account_id": hold.account_id,
+         "to_account_id": to_account_id, "captured_amount": amount, "currency": hold.currency, "entry_id": entry_id})
     return hold
 
 
@@ -71,6 +79,8 @@ def void_hold(session: Session, merchant_id: int, hold_id: int) -> Hold:
     account.available += hold.amount
     hold.status = "voided"
     session.flush()
+    emit(session, merchant_id, "hold.voided", {"hold_id": hold.id, "account_id": hold.account_id,
+         "amount": hold.amount, "currency": hold.currency})
     return hold
 
 
@@ -106,6 +116,8 @@ def refund_hold(session: Session, merchant_id: int, hold_id: int, amount: int | 
     refund = Refund(hold_id=hold.id, amount=amount, entry_id=entry_id)
     session.add(refund)
     session.flush()
+    emit(session, merchant_id, "refund.created", {"refund_id": refund.id, "hold_id": hold.id, "amount": amount,
+         "currency": hold.currency, "entry_id": entry_id})
     return refund
 
 
@@ -143,6 +155,7 @@ def reverse_entry(session: Session, merchant_id: int, entry_id: int) -> JournalE
         accounts[posting.account_id].balance -= posting.amount
         accounts[posting.account_id].available -= posting.amount
     session.flush()
+    emit(session, merchant_id, "entry.reversed", {"entry_id": reversal.id, "reverses_entry_id": entry.id})
     return reversal
 
 
