@@ -7,9 +7,6 @@ webhooks, and a reconciliation job proves the books balance.
 The goal is money software that stays correct under **concurrency, retries and failure**,
 with the guarantees enforced by PostgreSQL itself, not only by application code.
 
-Everything in the [roadmap](#roadmap) is built and tested. Measured load, crash and deadlock
-results are in [`docs/benchmarks.md`](docs/benchmarks.md).
-
 ## The problem
 
 The obvious way to move money is wrong:
@@ -319,22 +316,3 @@ docs/                Benchmarks and design decisions
 docker/              Test database init script, Prometheus config
 .github/workflows/   CI
 ```
-
-## Roadmap
-
-- [x] Project skeleton: Docker Compose, FastAPI, Alembic, CI, shared error format
-- [x] Accounts, journal entries, postings, zero-sum trigger
-- [x] Transfers with ordered locks, overdraft protection, append-only postings
-- [x] Merchants, API keys, merchant scoping
-- [x] Idempotency keys
-- [x] Holds, captures, voids
-- [x] Refunds, reversals
-- [x] Transactional outbox, webhook worker, signing, retries, replay
-- [x] Reconciliation job
-- [x] Structured logs, Prometheus metrics, load tests
-
-Not in scope: real card processing, bank connections, currency conversion, a user interface.
-
-## Design decisions
-
-Decisions and their trade-offs are recorded in [`docs/decisions/`](docs/decisions/).
