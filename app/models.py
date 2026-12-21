@@ -39,6 +39,7 @@ class Account(Base):
         CheckConstraint("currency ~ '^[A-Z]{3}$'", name="currency_iso"),
         CheckConstraint("kind IN ('merchant', 'customer', 'fees', 'external')", name="kind_valid"),
         CheckConstraint("allow_negative OR available >= 0", name="no_overdraft"),
+        CheckConstraint("available <= balance", name="available_within_balance"),  # holds only ever reduce available
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
@@ -64,6 +65,35 @@ class JournalEntry(Base):
     kind: Mapped[str] = mapped_column(Text)
     reverses_entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id"))
     description: Mapped[str] = mapped_column(Text, server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Hold(Base):
+    """Money reserved on an account: `available` drops now, `balance` only moves when the hold is captured.
+
+    active -> captured (money moves, possibly less than held; the rest is released)
+    active -> voided   (everything is released)
+    A finished hold never changes again: a trigger in the migration enforces it.
+    """
+
+    __tablename__ = "holds"
+    __table_args__ = (
+        ForeignKeyConstraint(["account_id", "currency"], ["accounts.id", "accounts.currency"]),
+        CheckConstraint("amount > 0", name="amount_positive"),
+        CheckConstraint("status IN ('active', 'captured', 'voided')", name="status_valid"),
+        # The capture fields are set if and only if the hold is captured.
+        CheckConstraint("(status = 'captured') = (captured_amount IS NOT NULL)"
+                        " AND (status = 'captured') = (capture_entry_id IS NOT NULL)", name="capture_fields"),
+        CheckConstraint("captured_amount > 0 AND captured_amount <= amount", name="captured_within_amount"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    account_id: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(String(3))
+    amount: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(Text, server_default="active")
+    captured_amount: Mapped[int | None] = mapped_column(BigInteger)
+    capture_entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
