@@ -30,5 +30,16 @@ services:
       db:
         condition: service_healthy
 
+  worker:
+    build: .
+    command: python -m app.worker
+    environment:
+      DATABASE_URL: postgresql+psycopg://ledger:ledger@db:5432/ledger
+    volumes:
+      - .:/code
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   pgdata:
