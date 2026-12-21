@@ -1,4 +1,4 @@
-﻿# shortcut: app and test dependencies in one file; split out a prod-only list when we build the deploy image (day 18).
+# shortcut: app and test dependencies in one file; split out a prod-only list if a deploy image is ever built.
 fastapi==0.168.3
 uvicorn==0.58.0
 sqlalchemy==2.1.10
