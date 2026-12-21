@@ -14,6 +14,7 @@ delivery is still pending and gets sent again. Receivers dedupe on the event id 
 
 import json
 import logging
+import os
 import random
 import signal
 import threading
@@ -27,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
 from app.logs import configure_logging
+from app.metrics import WEBHOOK_ATTEMPTS
 from app.models import OutboxEvent, WebhookDelivery, WebhookEndpoint
 from app.webhooks import sign
 
@@ -89,7 +91,9 @@ def deliver_due(session: Session, limit: int = BATCH) -> int:
         status_code, error = send(endpoint.url, endpoint.secret, event)
         delivery.attempts += 1
         delivery.last_status_code, delivery.last_error = status_code, error
-        if status_code is not None and 200 <= status_code < 300:
+        succeeded = status_code is not None and 200 <= status_code < 300
+        WEBHOOK_ATTEMPTS.labels("success" if succeeded else "failure").inc()
+        if succeeded:
             delivery.status, delivery.delivered_at = "succeeded", func.clock_timestamp()
         elif delivery.attempts >= MAX_ATTEMPTS:
             delivery.status = "failed"  # stops here; POST /webhook-deliveries/{id}/replay sends it again
@@ -149,6 +153,8 @@ def run_forever(stop: threading.Event, poll_interval: float = 1.0) -> None:
 
 def main() -> None:
     configure_logging()
+    from prometheus_client import start_http_server
+    start_http_server(int(os.environ.get("WORKER_METRICS_PORT", "9100")))  # GET :9100/metrics
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())  # finish the current batch, then exit

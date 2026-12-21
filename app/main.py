@@ -4,7 +4,8 @@ import time
 import uuid
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Path, Query, Request
+from fastapi import Depends, FastAPI, Path, Query, Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -12,6 +13,7 @@ from app.db import get_session
 from app.errors import ApiError, install_error_handlers
 from app.idempotency import request_fingerprint, run_once
 from app.logs import configure_logging, request_id
+from app.metrics import LATENCY, REQUESTS, LedgerCollector
 from app.ledger import capture_hold, create_hold, refund_hold, reverse_entry, transfer, void_hold
 from app.merchants import current_merchant
 from app.webhooks import new_secret, replay_delivery
@@ -24,6 +26,7 @@ configure_logging()
 log = logging.getLogger("ledger.api")
 app = FastAPI(title="Ledger")
 install_error_handlers(app)
+REGISTRY.register(LedgerCollector())
 
 REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
@@ -48,14 +51,15 @@ async def log_request(request: Request, call_next):
         log.exception("unhandled error")  # the 500 itself is answered by the error handler
         raise
     finally:
+        seconds = time.perf_counter() - started
         route = request.scope.get("route")
-        log.info("request", extra={
-            "method": request.method,
-            "route": route.path if route else "unmatched",  # the template (/accounts/{account_id}), not the ids
-            "status": status,
-            "duration_ms": round((time.perf_counter() - started) * 1000, 2),
-            "merchant_id": getattr(request.state, "merchant_id", None),
-        })
+        # The template (/accounts/{account_id}), not the ids: one time series per endpoint, not one per account.
+        path = route.path if route else "unmatched"
+        REQUESTS.labels(request.method, path, str(status)).inc()
+        LATENCY.labels(request.method, path).observe(seconds)
+        log.info("request", extra={"method": request.method, "route": path, "status": status,
+                                   "duration_ms": round(seconds * 1000, 2),
+                                   "merchant_id": getattr(request.state, "merchant_id", None)})
 
 DbSession = Annotated[Session, Depends(get_session)]
 CurrentMerchant = Annotated[Merchant, Depends(current_merchant)]
@@ -63,6 +67,12 @@ Fingerprint = Annotated[tuple[str, str], Depends(request_fingerprint)]  # requir
 PathId = Annotated[int, Path(gt=0, le=BIGINT_MAX)]  # larger ids would overflow BIGINT and become a 500
 After = Annotated[int, Query(ge=0, le=BIGINT_MAX)]  # cursor: return items with an id above this
 Limit = Annotated[int, Query(ge=1, le=100)]
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    """Prometheus scrape target. Counts and timings only: no merchant data, so no API key needed."""
+    return Response(generate_latest(REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/health")

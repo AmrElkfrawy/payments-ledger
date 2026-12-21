@@ -35,11 +35,22 @@ services:
     command: python -m app.worker
     environment:
       DATABASE_URL: postgresql+psycopg://ledger:ledger@db:5432/ledger
+    ports:
+      - "9100:9100" # worker metrics
     volumes:
       - .:/code
     depends_on:
       db:
         condition: service_healthy
+
+  prometheus: # optional: docker compose --profile monitoring up
+    image: prom/prometheus:latest
+    profiles: [monitoring]
+    volumes:
+      - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on: [api, worker]
 
 volumes:
   pgdata:
