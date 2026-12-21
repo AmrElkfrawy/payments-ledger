@@ -114,3 +114,30 @@ class WebhookEndpointOut(BaseModel):
     enabled: bool
     secret: str  # shown in this response only: store it to check the Ledger-Signature header
     created_at: datetime
+
+
+class DeliveryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    event_id: int
+    endpoint_id: int
+    status: str
+    attempts: int
+    next_attempt_at: datetime
+    last_status_code: int | None
+    last_error: str | None
+    delivered_at: datetime | None
+
+
+class EventOut(BaseModel):
+    id: int
+    type: str
+    created_at: datetime
+    data: dict
+    deliveries: list[DeliveryOut]
+
+
+class EventPage(BaseModel):
+    data: list[EventOut]
+    next_after: int | None  # pass as ?after= for the next page; null on the last page

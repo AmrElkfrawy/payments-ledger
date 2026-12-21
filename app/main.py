@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Path
+from fastapi import Depends, FastAPI, Path, Query
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -9,10 +9,10 @@ from app.errors import ApiError, install_error_handlers
 from app.idempotency import request_fingerprint, run_once
 from app.ledger import capture_hold, create_hold, refund_hold, reverse_entry, transfer, void_hold
 from app.merchants import current_merchant
-from app.webhooks import new_secret
-from app.models import Account, Merchant, WebhookEndpoint
+from app.webhooks import new_secret, replay_delivery
+from app.models import Account, Merchant, OutboxEvent, WebhookDelivery, WebhookEndpoint
 from app.money import BIGINT_MAX
-from app.schemas import (AccountCreate, AccountOut, HoldCapture, HoldCreate, HoldOut, RefundCreate, RefundOut,
+from app.schemas import (AccountCreate, AccountOut, DeliveryOut, EventOut, EventPage, HoldCapture, HoldCreate, HoldOut, RefundCreate, RefundOut,
                          ReversalOut, TransferCreate, TransferOut, WebhookEndpointCreate, WebhookEndpointOut)
 
 app = FastAPI(title="Ledger")
@@ -22,6 +22,8 @@ DbSession = Annotated[Session, Depends(get_session)]
 CurrentMerchant = Annotated[Merchant, Depends(current_merchant)]
 Fingerprint = Annotated[tuple[str, str], Depends(request_fingerprint)]  # requires the Idempotency-Key header
 PathId = Annotated[int, Path(gt=0, le=BIGINT_MAX)]  # larger ids would overflow BIGINT and become a 500
+After = Annotated[int, Query(ge=0, le=BIGINT_MAX)]  # cursor: return items with an id above this
+Limit = Annotated[int, Query(ge=1, le=100)]
 
 
 @app.get("/health")
@@ -111,3 +113,31 @@ def create_webhook_endpoint(body: WebhookEndpointCreate, merchant: CurrentMercha
         return WebhookEndpointOut.model_validate(endpoint)
 
     return run_once(session, merchant.id, fingerprint, 201, work)
+
+
+@app.get("/events", response_model=EventPage)
+def list_events(merchant: CurrentMerchant, session: DbSession, after: After = 0, limit: Limit = 50):
+    """The merchant's events, oldest first, with what happened to each webhook delivery."""
+    events = session.scalars(
+        select(OutboxEvent).where(OutboxEvent.merchant_id == merchant.id, OutboxEvent.id > after)
+        .order_by(OutboxEvent.id).limit(limit + 1)  # one extra row tells us whether another page exists
+    ).all()
+    page = events[:limit]
+    deliveries = session.scalars(select(WebhookDelivery).where(WebhookDelivery.event_id.in_([e.id for e in page]))
+                                 .order_by(WebhookDelivery.id)).all()
+    by_event = {}
+    for delivery in deliveries:
+        by_event.setdefault(delivery.event_id, []).append(DeliveryOut.model_validate(delivery))
+    return EventPage(
+        data=[EventOut(id=e.id, type=e.type, created_at=e.created_at, data=e.payload, deliveries=by_event.get(e.id, []))
+              for e in page],
+        next_after=page[-1].id if len(events) > limit else None,
+    )
+
+
+@app.post("/webhook-deliveries/{delivery_id}/replay", response_model=DeliveryOut)
+def post_replay(delivery_id: PathId, merchant: CurrentMerchant, session: DbSession, fingerprint: Fingerprint):
+    def work():
+        return DeliveryOut.model_validate(replay_delivery(session, merchant.id, delivery_id))
+
+    return run_once(session, merchant.id, fingerprint, 200, work)
