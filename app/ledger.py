@@ -195,6 +195,10 @@ def lock_accounts(session: Session, merchant_id: int, *account_ids: int) -> dict
 
     Every caller locks in the same order, so A->B and B->A queue behind each other instead of each holding
     one lock and waiting forever for the other (deadlock).
+
+    The order only holds per transaction. To combine several operations in one transaction (say a hold and its
+    capture), first lock every account they will touch with one call to this function; the operations then
+    re-lock rows the transaction already holds, which never waits.
     """
     locked = session.scalars(
         select(Account)
