@@ -7,8 +7,8 @@ webhooks, and a reconciliation job proves the books balance.
 The goal is money software that stays correct under **concurrency, retries and failure**,
 with the guarantees enforced by PostgreSQL itself, not only by application code.
 
-> **Status: early development.** The skeleton (API, database, migrations, CI) runs. The
-> ledger features below are being built; see the [roadmap](#roadmap).
+Everything in the [roadmap](#roadmap) is built and tested. Measured load, crash and deadlock
+results are in [`docs/benchmarks.md`](docs/benchmarks.md).
 
 ## The problem
 
@@ -44,7 +44,9 @@ A payment of 500 with a 10 fee:
 | Merchant | | 490 |
 | Fees | | 10 |
 
-### Invariants (enforced in the database)
+### Invariants
+
+Enforced by PostgreSQL itself, so even a bug or a manual SQL fix can't break them:
 
 1. Money is an integer of minor units. One currency per account.
 2. Every journal entry sums to zero per currency (deferred constraint trigger, checked at commit).
@@ -55,10 +57,14 @@ A payment of 500 with a 10 fee:
    and its amount can't change (trigger).
 6. Refunds of a hold never add up to more than was captured (trigger, run under the hold's row lock),
    and an entry can be reversed only once (unique index).
-7. Each account's cached balance equals the sum of its postings (verified by reconciliation).
-8. Every money movement writes its outbox event in the same transaction.
+Guaranteed by doing everything in one transaction, and checked independently:
 
-Each invariant has a test that tries to violate it directly in SQL.
+7. Each account's cached balance equals the sum of its postings, and its available amount equals its
+   balance minus its active holds (checked by the [reconciliation job](#reconciliation)).
+8. Every money movement writes its outbox event in the same transaction, so there is never money without
+   its event or an event without its money (checked by the crash and chaos tests).
+
+Each of rules 1 to 6 has a test that breaks it directly in SQL and expects PostgreSQL to refuse.
 
 ## Architecture
 
@@ -69,6 +75,8 @@ flowchart LR
     W[Webhook worker] -- "FOR UPDATE SKIP LOCKED" --> DB
     W -- "HMAC-signed POST,<br/>retries with backoff" --> R[Merchant webhook URL]
     REC[Reconciliation job] -- "balance = sum of postings?" --> DB
+    P[Prometheus] -- "scrape /metrics" --> API
+    P -- "scrape :9100" --> W
 ```
 
 | Component | Role |
@@ -77,6 +85,7 @@ flowchart LR
 | PostgreSQL | Stores everything and enforces the invariants with constraints and triggers |
 | Webhook worker | Reads undelivered outbox events, sends signed webhooks, retries with exponential backoff and jitter |
 | Reconciliation job | Checks every account's balance against the sum of its postings, and that all postings sum to zero |
+| Prometheus (optional) | Scrapes request rates and latency, outbox lag, webhook results and reconciliation mismatches |
 
 There is no message broker: PostgreSQL is the queue (`FOR UPDATE SKIP LOCKED`), so an event
 can never get out of sync with the money it describes.
@@ -95,15 +104,16 @@ All requests use `Authorization: Bearer <api key>`. All `POST` requests require 
 | POST | `/accounts` | Open an account (currency, kind) | Available |
 | GET | `/accounts/{id}` | Balance and available amount | Available |
 | POST | `/transfers` | Move money between two accounts | Available |
-| GET | `/accounts/{id}/entries` | Entry history, cursor-paginated | Planned |
+| GET | `/accounts/{id}/entries` | Entry history, cursor-paginated | Available |
 | POST | `/holds` | Reserve money (authorize) | Available |
 | POST | `/holds/{id}/capture` | Move held money, fully or partially | Available |
 | POST | `/holds/{id}/void` | Release a hold | Available |
 | POST | `/refunds` | Refund all or part of a captured payment | Available |
 | POST | `/entries/{id}/reverse` | Undo a transfer with an opposite entry | Available |
-| POST | `/webhook-endpoints` | Register a URL for events | Planned |
-| GET | `/events` | Events sent to this merchant | Planned |
-| POST | `/webhook-deliveries/{id}/replay` | Re-send a failed delivery | Planned |
+| POST | `/webhook-endpoints` | Register a URL for events | Available |
+| GET | `/events` | This merchant's events and their deliveries, cursor-paginated | Available |
+| POST | `/webhook-deliveries/{id}/replay` | Re-send a delivery | Available |
+| GET | `/metrics` | Prometheus metrics (no API key: counts and timings only) | Available |
 
 Amounts are integers in minor units (`1050` = 10.50 EGP). Fractional amounts such as `10.5`, and even
 `10.0`, are rejected rather than rounded.
@@ -112,6 +122,10 @@ API keys look like `ldg_<prefix>_<secret>`. Only the prefix and a SHA-256 hash a
 shown once, when the merchant is created.
 
 Merchants can only see their own data: a request for another merchant's resource returns 404.
+
+Lists are paged with a cursor: `?after=<id>&limit=<1-100>` returns items with a larger id, oldest first, and
+`next_after` to pass for the next page (`null` on the last one). New items arriving between pages can't make
+a client skip or repeat one.
 
 ### Holds
 
@@ -159,26 +173,82 @@ reuse it when you retry the same request. Keys are scoped to the merchant and ke
 `insufficient_funds` are stored and replayed too, so a key always gets one answer; validation
 errors (`422 validation_error`) are not stored, so the key can be reused once the request is fixed.
 
-Webhooks are delivered **at least once**. Each carries an event id for de-duplication and a
-`Ledger-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>` header; receivers
-should reject timestamps older than 5 minutes.
+### Webhooks
+
+Register a URL with `POST /webhook-endpoints {"url": "https://...", "events": ["transfer.created"]}`
+(no `events` = all of them). The response includes the endpoint's signing **secret, shown only once**.
+
+Events: `transfer.created`, `hold.created`, `hold.captured`, `hold.voided`, `refund.created`,
+`entry.reversed`. Each is written in the same transaction as the money it describes, then sent by the
+worker as a `POST`:
+
+```
+Ledger-Event-Id: 42
+Ledger-Signature: t=1797820362,v1=5f2b...   (hex HMAC-SHA256 of "<t>.<body>" with the endpoint's secret)
+
+{"created_at": "...", "data": {"entry_id": 7, "amount": 1050, ...}, "id": 42, "type": "transfer.created"}
+```
+
+Receivers should:
+
+1. **Check the signature**: compute `HMAC-SHA256(secret, t + "." + raw_body)`, compare it with `v1` in
+   constant time, and reject `t` older than 5 minutes (stops replays of a captured request).
+2. **De-duplicate on the event id.** Delivery is **at least once**: if the worker can't confirm a delivery
+   (timeout, crash), it sends it again.
+3. **Answer 2xx quickly.** Anything else, a redirect, or no answer within 5 seconds counts as a failure and
+   is retried after a random delay of up to 1 s, 2 s, 4 s ... (capped at 1 hour). After 10 failed
+   attempts the delivery is marked `failed`.
+
+`GET /events` shows each event with every delivery's status, attempts and last error;
+`POST /webhook-deliveries/{id}/replay` queues a finished delivery to be sent again.
+
+### Reconciliation
+
+```bash
+docker compose run --rm api python -m app.reconcile     # run it nightly, e.g. from cron
+```
+
+Recomputes from the postings and compares with the cached numbers: every account's balance and available
+amount, every currency's total (must be zero), and every hold's refunds (never above its capture). Each run
+is stored in `reconciliation_reports`; every mismatch is logged, and the command exits with status 1, so a
+scheduler can alert on it. It reads one consistent snapshot, so it can run while money is moving.
+
+### Logs and metrics
+
+- **Logs** are JSON, one object per line, with a request id on every line (taken from a safe
+  `X-Request-Id`, or generated, and sent back in the response). Each request logs its route template,
+  status, duration and merchant. Headers and bodies are never logged, so keys and secrets can't leak.
+- **Metrics** (`GET /metrics`, and the worker on `:9100`): requests and latency by route and status,
+  webhook attempts by result, outbox lag, the most overdue delivery, deliveries by status, and the last
+  reconciliation's mismatches. `docker compose --profile monitoring up` starts a Prometheus that scrapes both.
 
 ## Tech stack
 
 Python 3.13, FastAPI, Pydantic v2, SQLAlchemy 2 (sync), Alembic, PostgreSQL 16, pytest,
-Hypothesis, Docker Compose, GitHub Actions. Planned: Prometheus, k6.
+Hypothesis, Docker Compose, GitHub Actions, Prometheus, k6.
 
 SQLAlchemy is used synchronously on purpose: row locks and transactions are easier to reason
-about, and FastAPI runs sync endpoints in a thread pool.
+about, and FastAPI runs sync endpoints in a thread pool. That pool and the connection pool could
+deadlock under load; [admission control](docs/benchmarks.md#the-deadlock-the-load-test-found)
+prevents it.
 
 ## Getting started
 
 Requirements: Docker with Compose.
 
 ```bash
-docker compose up --build                          # API on http://localhost:8000
+docker compose up --build                          # API on :8000, webhook worker, PostgreSQL
 docker compose run --rm api alembic upgrade head   # apply migrations
-docker compose run --rm api pytest                 # run the tests
+docker compose run --rm api pytest                 # run the tests (about 2 minutes)
+```
+
+Optional:
+
+```bash
+docker compose --profile prod up -d api-prod         # production-like API: 4 processes, on :8001
+docker compose --profile monitoring up -d            # Prometheus on :9090
+BASE_URL=http://api-prod:8000 loadtest/run.sh        # k6 load test, then reconciliation
+loadtest/crash.sh                                    # kill the API mid-load, then reconciliation
 ```
 
 Try it:
@@ -210,9 +280,12 @@ Tests run against a real PostgreSQL in Docker, never SQLite or a mocked session,
 locks, constraints and triggers are what is being tested.
 
 - **Database rule tests**: unbalanced entries, edited or deleted postings, wrong-currency
-  postings and overdrafts written directly in SQL are all rejected.
-- **Property tests** (Hypothesis): random journal entries, half deliberately unbalanced;
-  only balanced ones commit, and the books always sum to zero. CI runs the thorough profile.
+  postings, overdrafts, reopened holds and over-refunds written directly in SQL are all rejected.
+- **Property tests** (Hypothesis): random journal entries, half deliberately unbalanced; only
+  balanced ones commit, and the books always sum to zero. A **state machine** runs random sequences of
+  transfers, holds, captures, voids, refunds and reversals against a separate model, which predicts
+  every outcome and every refusal; after each step the database must match it exactly and reconcile.
+  CI runs the thorough profile.
 - **Concurrency tests**: 50 threads with their own connections make 1,000 random transfers
   between 5 accounts; no errors, no deadlocks, every balance equals the sum of its postings.
   40 threads mix 1,000 holds, captures, voids, refunds, transfers and reversals on the same
@@ -225,19 +298,25 @@ locks, constraints and triggers are what is being tested.
   the others get `409 hold_not_active`.
 - **Refund and reversal races**: 20 refunds of 100 on a 450 capture at once: exactly 4 succeed.
   20 reversals of one transfer at once: exactly 1 succeeds.
-
-Planned:
-
-- **Webhook chaos**: a receiver that fails and times out at random still gets every event,
-  and nothing is sent for rolled-back work.
+- **Webhook chaos**: a real HTTP receiver answers `500` 30% of the time and times out 10%; three
+  workers run at once. Every committed event arrives, signed, at least once, and nothing arrives for
+  refused or rolled-back work.
+- **Crash test**: 20 threads move money while another kills their database connections mid-transaction.
+  Nothing half-done survives, reconciliation finds nothing, and every movement still has its event.
+- **Reconciliation**: planted mismatches (a drifted balance, money created with the zero-sum trigger
+  disabled, an over-refund) are all reported.
+- **Load and crash** ([numbers](docs/benchmarks.md)): k6 scenarios, and the API killed mid-load
+  with reconciliation afterwards.
 
 ## Project layout
 
 ```
-app/                 FastAPI application
+app/                 FastAPI application, webhook worker (worker.py), reconciliation (reconcile.py)
 migrations/          Alembic migrations (hand-written: triggers and constraints)
 tests/               pytest suite, runs against real PostgreSQL
-docker/              Database init script (creates the test database)
+loadtest/            k6 scenarios, load and crash scripts
+docs/                Benchmarks and design decisions
+docker/              Test database init script, Prometheus config
 .github/workflows/   CI
 ```
 
@@ -250,9 +329,9 @@ docker/              Database init script (creates the test database)
 - [x] Idempotency keys
 - [x] Holds, captures, voids
 - [x] Refunds, reversals
-- [ ] Transactional outbox, webhook worker, signing, retries, replay
-- [ ] Reconciliation job
-- [ ] Structured logs, Prometheus metrics, load tests
+- [x] Transactional outbox, webhook worker, signing, retries, replay
+- [x] Reconciliation job
+- [x] Structured logs, Prometheus metrics, load tests
 
 Not in scope: real card processing, bank connections, currency conversion, a user interface.
 
