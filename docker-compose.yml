@@ -30,6 +30,23 @@ services:
       db:
         condition: service_healthy
 
+  api-prod: # production-like: 4 processes, no reload. docker compose --profile prod up -d api-prod
+    build: .
+    profiles: [prod]
+    # Each process gets DB_POOL_SIZE connections: 4 x 10 = 40, well under Postgres' default limit of 100.
+    command: >
+      sh -c "rm -rf /tmp/metrics && mkdir -p /tmp/metrics &&
+             exec uvicorn app.main:app --host 0.0.0.0 --workers 4 --no-access-log"
+    environment:
+      DATABASE_URL: postgresql+psycopg://ledger:ledger@db:5432/ledger
+      DB_POOL_SIZE: "10"
+      PROMETHEUS_MULTIPROC_DIR: /tmp/metrics # counters add up across the 4 processes
+    ports:
+      - "8001:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
   worker:
     build: .
     command: python -m app.worker

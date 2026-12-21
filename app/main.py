@@ -1,11 +1,12 @@
 import logging
+import os
 import re
 import time
 import uuid
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Path, Query, Request, Response
-from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, CollectorRegistry, generate_latest, multiprocess
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -27,7 +28,8 @@ configure_logging()
 log = logging.getLogger("ledger.api")
 app = FastAPI(title="Ledger")
 install_error_handlers(app)
-REGISTRY.register(LedgerCollector())
+LEDGER_STATE = LedgerCollector()
+REGISTRY.register(LEDGER_STATE)
 # Added before the logging middleware, so it sits inside it: a request's logged duration includes its wait.
 app.add_middleware(AdmissionControl)
 
@@ -75,7 +77,12 @@ Limit = Annotated[int, Query(ge=1, le=100)]
 @app.get("/metrics", include_in_schema=False)
 def metrics():
     """Prometheus scrape target. Counts and timings only: no merchant data, so no API key needed."""
-    return Response(generate_latest(REGISTRY), media_type=CONTENT_TYPE_LATEST)
+    registry = REGISTRY
+    if os.environ.get("PROMETHEUS_MULTIPROC_DIR"):  # several worker processes: add up the numbers of all of them
+        registry = CollectorRegistry()
+        multiprocess.MultiProcessCollector(registry)
+        registry.register(LEDGER_STATE)
+    return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/health")
