@@ -10,7 +10,7 @@ import hashlib
 import hmac
 import secrets
 
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -39,7 +39,7 @@ def create_merchant(session: Session, name: str) -> tuple[Merchant, str]:
     return merchant, key
 
 
-def current_merchant(authorization: str | None = Header(default=None),
+def current_merchant(request: Request, authorization: str | None = Header(default=None),
                      session: Session = Depends(get_session)) -> Merchant:
     """FastAPI dependency: the merchant whose API key is in `Authorization: Bearer <key>`, or 401."""
     scheme, _, key = (authorization or "").partition(" ")
@@ -52,4 +52,5 @@ def current_merchant(authorization: str | None = Header(default=None),
     # so response timing can't reveal how much of a guessed key was right.
     if merchant is None or not hmac.compare_digest(merchant.api_key_hash, _hash(key)):
         raise ApiError(401, "unauthorized", "Invalid API key")
+    request.state.merchant_id = merchant.id  # for the request log line
     return merchant

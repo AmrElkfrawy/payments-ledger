@@ -26,6 +26,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
+from app.logs import configure_logging
 from app.models import OutboxEvent, WebhookDelivery, WebhookEndpoint
 from app.webhooks import sign
 
@@ -147,7 +148,7 @@ def run_forever(stop: threading.Event, poll_interval: float = 1.0) -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO)
+    configure_logging()
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())  # finish the current batch, then exit

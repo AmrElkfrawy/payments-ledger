@@ -18,7 +18,7 @@ services:
 
   api:
     build: .
-    command: uvicorn app.main:app --host 0.0.0.0 --reload
+    command: uvicorn app.main:app --host 0.0.0.0 --reload --no-access-log
     environment:
       DATABASE_URL: postgresql+psycopg://ledger:ledger@db:5432/ledger
       TEST_DATABASE_URL: postgresql+psycopg://ledger:ledger@db:5432/ledger_test

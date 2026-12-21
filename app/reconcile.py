@@ -19,6 +19,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
+from app.logs import configure_logging
 from app.models import Account, ReconciliationReport
 
 log = logging.getLogger("ledger.reconcile")
@@ -75,7 +76,7 @@ def reconcile(session: Session) -> ReconciliationReport:
 
 
 def main() -> int:
-    logging.basicConfig(level=logging.INFO)
+    configure_logging()
     with SessionLocal() as session:
         report = reconcile(session)
         print(json.dumps({"report_id": report.id, "accounts_checked": report.accounts_checked,

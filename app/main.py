@@ -1,12 +1,17 @@
+import logging
+import re
+import time
+import uuid
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Path, Query
+from fastapi import Depends, FastAPI, Path, Query, Request
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.db import get_session
 from app.errors import ApiError, install_error_handlers
 from app.idempotency import request_fingerprint, run_once
+from app.logs import configure_logging, request_id
 from app.ledger import capture_hold, create_hold, refund_hold, reverse_entry, transfer, void_hold
 from app.merchants import current_merchant
 from app.webhooks import new_secret, replay_delivery
@@ -15,8 +20,42 @@ from app.money import BIGINT_MAX
 from app.schemas import (AccountCreate, AccountEntryOut, AccountEntryPage, AccountOut, DeliveryOut, EventOut, EventPage, HoldCapture, HoldCreate, HoldOut, RefundCreate, RefundOut,
                          ReversalOut, TransferCreate, TransferOut, WebhookEndpointCreate, WebhookEndpointOut)
 
+configure_logging()
+log = logging.getLogger("ledger.api")
 app = FastAPI(title="Ledger")
 install_error_handlers(app)
+
+REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+@app.middleware("http")
+async def log_request(request: Request, call_next):
+    """One log line per request, and the request id on every line logged while handling it.
+
+    A caller's X-Request-Id is kept (so one id follows a request across services) if it looks safe to log;
+    otherwise a new one is made. Either way it is sent back in the response.
+    """
+    incoming = request.headers.get("X-Request-Id", "")
+    request_id.set(incoming if REQUEST_ID.fullmatch(incoming) else uuid.uuid4().hex)
+    started = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        response.headers["X-Request-Id"] = request_id.get()
+        return response
+    except Exception:
+        log.exception("unhandled error")  # the 500 itself is answered by the error handler
+        raise
+    finally:
+        route = request.scope.get("route")
+        log.info("request", extra={
+            "method": request.method,
+            "route": route.path if route else "unmatched",  # the template (/accounts/{account_id}), not the ids
+            "status": status,
+            "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+            "merchant_id": getattr(request.state, "merchant_id", None),
+        })
 
 DbSession = Annotated[Session, Depends(get_session)]
 CurrentMerchant = Annotated[Merchant, Depends(current_merchant)]
