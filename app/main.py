@@ -9,6 +9,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from app.admission import AdmissionControl
 from app.db import get_session
 from app.errors import ApiError, install_error_handlers
 from app.idempotency import request_fingerprint, run_once
@@ -27,6 +28,8 @@ log = logging.getLogger("ledger.api")
 app = FastAPI(title="Ledger")
 install_error_handlers(app)
 REGISTRY.register(LedgerCollector())
+# Added before the logging middleware, so it sits inside it: a request's logged duration includes its wait.
+app.add_middleware(AdmissionControl)
 
 REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
