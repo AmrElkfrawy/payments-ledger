@@ -2,6 +2,7 @@
 
 import json
 import random
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -239,6 +240,42 @@ def test_a_redirect_counts_as_a_failure(client, db, shop, fast_retries):
 
     (delivery,) = deliveries(db)
     assert (delivery.status, delivery.last_status_code) == ("pending", 301)
+
+
+def test_a_reply_that_is_not_http_is_a_failed_attempt_and_others_still_go_out(client, db, setup):
+    shop, receiver, _ = setup
+    garbage = socket.create_server(("127.0.0.1", 0))  # answers like an SSH server, not an HTTP one
+
+    def answer_garbage():
+        while True:
+            try:
+                conn, _ = garbage.accept()
+            except OSError:
+                return  # closed at the end of the test
+            with conn:
+                conn.recv(65536)
+                conn.sendall(b"SSH-2.0-OpenSSH_9.6\r\n")
+
+    threading.Thread(target=answer_garbage, daemon=True).start()
+    try:
+        post(client, "/webhook-endpoints", shop["headers"],
+             {"url": f"http://127.0.0.1:{garbage.getsockname()[1]}/hooks"})
+        pay(client, shop)
+        run_worker_once()
+    finally:
+        garbage.close()
+
+    good, bad = (db.execute(text("SELECT status, attempts, last_status_code, last_error FROM webhook_deliveries "
+                                 "WHERE endpoint_id = :e"), {"e": e}).all() for e in sorted(endpoint_ids(db)))
+    db.commit()
+    assert good and {(r.status, r.attempts) for r in good} == {("succeeded", 1)}  # the bad reply stopped nothing
+    assert bad and {(r.status, r.attempts, r.last_status_code) for r in bad} == {("pending", 1, None)}
+    assert all("BadStatusLine" in r.last_error for r in bad)
+    assert len(receiver.received) == len(good)
+
+
+def endpoint_ids(db):
+    return db.scalars(text("SELECT id FROM webhook_endpoints")).all()
 
 
 def test_backoff_doubles_with_full_jitter_and_is_capped():

@@ -12,6 +12,7 @@ when the transaction commits. If the worker dies after the receiver got the requ
 delivery is still pending and gets sent again. Receivers dedupe on the event id (Ledger-Event-Id header).
 """
 
+import http.client
 import json
 import logging
 import os
@@ -133,7 +134,9 @@ def send(url: str, secret: str, event: OutboxEvent) -> tuple[int | None, str | N
             return response.status, None
     except urllib.error.HTTPError as error:  # the receiver answered, with a non-2xx status
         return error.code, f"HTTP {error.code}"
-    except OSError as error:  # refused, DNS, timeout (URLError and TimeoutError are both OSErrors)
+    # No usable answer: refused, DNS, timeout (all OSErrors), a reply that isn't HTTP (HTTPException), a bad URL
+    # (ValueError). Each is a failed attempt; letting one escape would roll back the work and stall the queue.
+    except (OSError, http.client.HTTPException, ValueError) as error:
         return None, f"{type(error).__name__}: {error}"[:500]
 
 
