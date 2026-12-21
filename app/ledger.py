@@ -1,10 +1,10 @@
 """Money movements. Each function does its writes in the caller's session; the caller commits."""
 
-from sqlalchemy import select
+from sqlalchemy import BigInteger, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.errors import ApiError
-from app.models import Account, Hold, JournalEntry, Posting
+from app.models import Account, Hold, JournalEntry, Posting, Refund
 
 
 def transfer(session: Session, merchant_id: int, from_id: int, to_id: int, amount: int, currency: str,
@@ -74,8 +74,51 @@ def void_hold(session: Session, merchant_id: int, hold_id: int) -> Hold:
     return hold
 
 
+def refund_hold(session: Session, merchant_id: int, hold_id: int, amount: int | None = None) -> Refund:
+    """Give back `amount` (default: everything not refunded yet) of a captured hold.
+
+    The money goes from the account the capture paid into back to the held account.
+    """
+    hold = _lock_hold(session, merchant_id, hold_id)
+    if hold.status != "captured":
+        raise ApiError(409, "hold_not_captured", f"Only a captured hold can be refunded; this one is {hold.status}")
+    # Read under the hold's lock: another refund of this hold waits for us, so this total can't go stale.
+    # sum() of BIGINT is NUMERIC in PostgreSQL (a Decimal in Python): cast it back, money stays int.
+    refunded = session.scalar(select(cast(func.coalesce(func.sum(Refund.amount), 0), BigInteger))
+                              .where(Refund.hold_id == hold.id))
+    remaining = hold.captured_amount - refunded
+    if remaining == 0:
+        raise ApiError(409, "fully_refunded", "This hold has already been fully refunded")
+    amount = remaining if amount is None else amount
+    check_amount(amount)
+    if amount > remaining:
+        raise ApiError(422, "refund_exceeds_capture", f"Only {remaining} is left to refund", "amount")
+
+    paid_to = session.scalar(select(Posting.account_id)  # the capture's other side: who received the money
+                             .where(Posting.entry_id == hold.capture_entry_id, Posting.amount > 0))
+    accounts = lock_accounts(session, merchant_id, hold.account_id, paid_to)
+    source, target = accounts[paid_to], accounts[hold.account_id]
+    if not source.allow_negative and source.available < amount:
+        raise ApiError(422, "insufficient_funds", "The account the capture paid into doesn't have enough available",
+                       "amount")
+
+    entry_id = post_entry(session, merchant_id, "refund", source, target, amount)
+    refund = Refund(hold_id=hold.id, amount=amount, entry_id=entry_id)
+    session.add(refund)
+    session.flush()
+    return refund
+
+
 def _lock_active_hold(session: Session, merchant_id: int, hold_id: int) -> Hold:
-    """Lock the merchant's hold (FOR UPDATE OF holds only) and check it is still active.
+    hold = _lock_hold(session, merchant_id, hold_id)
+    # Checked after the lock: a second capture waiting here sees the first one's result, not a stale "active".
+    if hold.status != "active":
+        raise ApiError(409, "hold_not_active", f"Hold is already {hold.status}")
+    return hold
+
+
+def _lock_hold(session: Session, merchant_id: int, hold_id: int) -> Hold:
+    """Lock the merchant's hold (FOR UPDATE OF holds only, not the joined account).
 
     Lock order everywhere: the hold first, then accounts by id. Nothing locks an account and then a hold,
     so the two kinds of lock can never wait on each other in a circle.
@@ -89,9 +132,6 @@ def _lock_active_hold(session: Session, merchant_id: int, hold_id: int) -> Hold:
     )
     if hold is None:
         raise ApiError(404, "hold_not_found", "Hold not found")
-    # Checked after the lock: a second capture waiting here sees the first one's result, not a stale "active".
-    if hold.status != "active":
-        raise ApiError(409, "hold_not_active", f"Hold is already {hold.status}")
     return hold
 
 

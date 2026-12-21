@@ -71,3 +71,18 @@ class HoldOut(BaseModel):
     captured_amount: int | None
     capture_entry_id: int | None
     created_at: datetime
+
+
+class RefundCreate(Request):
+    hold_id: Id
+    amount: Amount | None = None  # default: everything not refunded yet
+
+
+class RefundOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    hold_id: int
+    amount: int
+    entry_id: int
+    created_at: datetime
