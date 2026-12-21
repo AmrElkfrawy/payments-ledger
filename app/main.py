@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_session
 from app.errors import ApiError, install_error_handlers
+from app.idempotency import request_fingerprint, run_once
 from app.ledger import transfer
 from app.merchants import current_merchant
 from app.models import Account, Merchant
@@ -17,6 +18,7 @@ install_error_handlers(app)
 
 DbSession = Annotated[Session, Depends(get_session)]
 CurrentMerchant = Annotated[Merchant, Depends(current_merchant)]
+Fingerprint = Annotated[tuple[str, str], Depends(request_fingerprint)]  # requires the Idempotency-Key header
 PathId = Annotated[int, Path(gt=0, le=BIGINT_MAX)]  # larger ids would overflow BIGINT and become a 500
 
 
@@ -27,11 +29,14 @@ def health(session: DbSession):
 
 
 @app.post("/accounts", status_code=201, response_model=AccountOut)
-def create_account(body: AccountCreate, merchant: CurrentMerchant, session: DbSession):
-    account = Account(merchant_id=merchant.id, **body.model_dump())
-    session.add(account)
-    session.commit()  # INSERT ... RETURNING already loaded balance, available and created_at
-    return account
+def create_account(body: AccountCreate, merchant: CurrentMerchant, session: DbSession, fingerprint: Fingerprint):
+    def work():
+        account = Account(merchant_id=merchant.id, **body.model_dump())
+        session.add(account)
+        session.flush()  # INSERT ... RETURNING loads id, balance, available and created_at
+        return AccountOut.model_validate(account)
+
+    return run_once(session, merchant.id, fingerprint, 201, work)
 
 
 @app.get("/accounts/{account_id}", response_model=AccountOut)
@@ -43,8 +48,10 @@ def get_account(account_id: PathId, merchant: CurrentMerchant, session: DbSessio
 
 
 @app.post("/transfers", status_code=201, response_model=TransferOut)
-def create_transfer(body: TransferCreate, merchant: CurrentMerchant, session: DbSession):
-    entry_id = transfer(session, merchant.id, body.from_account_id, body.to_account_id, body.amount, body.currency,
-                        body.description)
-    session.commit()  # on any error above, the session closes without commit: everything rolls back
-    return TransferOut(id=entry_id, **body.model_dump())
+def create_transfer(body: TransferCreate, merchant: CurrentMerchant, session: DbSession, fingerprint: Fingerprint):
+    def work():
+        entry_id = transfer(session, merchant.id, body.from_account_id, body.to_account_id, body.amount,
+                            body.currency, body.description)
+        return TransferOut(id=entry_id, **body.model_dump())
+
+    return run_once(session, merchant.id, fingerprint, 201, work)

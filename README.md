@@ -78,8 +78,8 @@ can never get out of sync with the money it describes.
 
 ## API
 
-All requests use `Authorization: Bearer <api key>`. All `POST` requests will require an
-`Idempotency-Key` header (in progress). Every error has the same shape:
+All requests use `Authorization: Bearer <api key>`. All `POST` requests require an
+`Idempotency-Key` header (see [Idempotency](#idempotency)). Every error has the same shape:
 
 ```json
 {"error": {"code": "insufficient_funds", "message": "...", "field": "amount"}}
@@ -106,6 +106,22 @@ API keys look like `ldg_<prefix>_<secret>`. Only the prefix and a SHA-256 hash a
 shown once, when the merchant is created.
 
 Merchants can only see their own data: a request for another merchant's resource returns 404.
+
+### Idempotency
+
+Send a unique `Idempotency-Key` (1 to 255 characters, for example a UUID) with every `POST`, and
+reuse it when you retry the same request. Keys are scoped to the merchant and kept for 24 hours.
+
+| Situation | Response |
+|---|---|
+| New key | The request runs; its response is stored with the key, in the same transaction |
+| Same key, same request | The stored response, byte for byte, with `Idempotent-Replayed: true`. Nothing runs again |
+| Same key, same request, first one still running | `409 request_in_progress`: retry shortly |
+| Same key, different request (body or path) | `422 idempotency_key_reused` |
+
+"The same request" ignores JSON whitespace and field order. Business errors such as
+`insufficient_funds` are stored and replayed too, so a key always gets one answer; validation
+errors (`422 validation_error`) are not stored, so the key can be reused once the request is fixed.
 
 Webhooks are delivered **at least once**. Each carries an event id for de-duplication and a
 `Ledger-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>` header; receivers
@@ -135,12 +151,15 @@ Try it:
 docker compose run --rm api python -m app.create_merchant "My shop"   # prints an API key once
 export KEY=ldg_...
 
-curl -X POST localhost:8000/accounts -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+H=(-H "Authorization: Bearer $KEY" -H "Content-Type: application/json")
+
+curl -X POST localhost:8000/accounts "${H[@]}" -H "Idempotency-Key: acc-1" \
      -d '{"currency": "EGP", "kind": "external", "allow_negative": true}'      # id 1: money from outside
-curl -X POST localhost:8000/accounts -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+curl -X POST localhost:8000/accounts "${H[@]}" -H "Idempotency-Key: acc-2" \
      -d '{"currency": "EGP", "kind": "merchant"}'                             # id 2
-curl -X POST localhost:8000/transfers -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+curl -X POST localhost:8000/transfers "${H[@]}" -H "Idempotency-Key: pay-1" \
      -d '{"from_account_id": 1, "to_account_id": 2, "amount": 1050, "currency": "EGP"}'
+# run the transfer again with the same key: same response, money moves once
 curl localhost:8000/accounts/2 -H "Authorization: Bearer $KEY"                  # balance: 1050
 ```
 
@@ -161,10 +180,11 @@ locks, constraints and triggers are what is being tested.
 - **Concurrency tests**: 50 threads with their own connections make 1,000 random transfers
   between 5 accounts; no errors, no deadlocks, every balance equals the sum of its postings.
 - **API tests**: API keys, merchant isolation (404 for other merchants' data), validation.
+- **Idempotency race**: 20 identical requests with the same key sent at the same moment create
+  exactly one transfer; one gets `201`, the others `409` or the replayed `201`.
 
 Planned:
 
-- **Idempotency race**: identical requests sent at the same moment create exactly one entry.
 - **Webhook chaos**: a receiver that fails and times out at random still gets every event,
   and nothing is sent for rolled-back work.
 
@@ -184,7 +204,7 @@ docker/              Database init script (creates the test database)
 - [x] Accounts, journal entries, postings, zero-sum trigger
 - [x] Transfers with ordered locks, overdraft protection, append-only postings
 - [x] Merchants, API keys, merchant scoping
-- [ ] Idempotency keys
+- [x] Idempotency keys
 - [ ] Holds, captures, voids, refunds, reversals
 - [ ] Transactional outbox, webhook worker, signing, retries, replay
 - [ ] Reconciliation job
