@@ -3,9 +3,10 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from app.money import BIGINT_MAX, Amount, Currency
+from app.outbox import EVENT_TYPES
 
 Id = Annotated[StrictInt, Field(gt=0, le=BIGINT_MAX)]
 
@@ -93,4 +94,23 @@ class ReversalOut(BaseModel):
 
     id: int
     reverses_entry_id: int
+    created_at: datetime
+
+
+EventType = Literal[EVENT_TYPES]
+
+
+class WebhookEndpointCreate(Request):
+    url: Annotated[AnyHttpUrl, Field(max_length=2000)]
+    events: list[EventType] = Field(default=[], max_length=len(EVENT_TYPES))  # empty = every event type
+
+
+class WebhookEndpointOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    url: str
+    events: list[str]
+    enabled: bool
+    secret: str  # shown in this response only: store it to check the Ledger-Signature header
     created_at: datetime
