@@ -141,3 +141,19 @@ class EventOut(BaseModel):
 class EventPage(BaseModel):
     data: list[EventOut]
     next_after: int | None  # pass as ?after= for the next page; null on the last page
+
+
+class AccountEntryOut(BaseModel):
+    id: int  # the posting id: the cursor for ?after=
+    entry_id: int
+    kind: str
+    amount: int  # signed, for this account: positive = money in
+    currency: str
+    description: str
+    reverses_entry_id: int | None
+    created_at: datetime
+
+
+class AccountEntryPage(BaseModel):
+    data: list[AccountEntryOut]
+    next_after: int | None

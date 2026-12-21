@@ -10,9 +10,9 @@ from app.idempotency import request_fingerprint, run_once
 from app.ledger import capture_hold, create_hold, refund_hold, reverse_entry, transfer, void_hold
 from app.merchants import current_merchant
 from app.webhooks import new_secret, replay_delivery
-from app.models import Account, Merchant, OutboxEvent, WebhookDelivery, WebhookEndpoint
+from app.models import Account, JournalEntry, Merchant, OutboxEvent, Posting, WebhookDelivery, WebhookEndpoint
 from app.money import BIGINT_MAX
-from app.schemas import (AccountCreate, AccountOut, DeliveryOut, EventOut, EventPage, HoldCapture, HoldCreate, HoldOut, RefundCreate, RefundOut,
+from app.schemas import (AccountCreate, AccountEntryOut, AccountEntryPage, AccountOut, DeliveryOut, EventOut, EventPage, HoldCapture, HoldCreate, HoldOut, RefundCreate, RefundOut,
                          ReversalOut, TransferCreate, TransferOut, WebhookEndpointCreate, WebhookEndpointOut)
 
 app = FastAPI(title="Ledger")
@@ -49,6 +49,27 @@ def get_account(account_id: PathId, merchant: CurrentMerchant, session: DbSessio
     if account is None:  # another merchant's account gets the same answer as a missing one
         raise ApiError(404, "account_not_found", "Account not found")
     return account
+
+
+@app.get("/accounts/{account_id}/entries", response_model=AccountEntryPage)
+def list_account_entries(account_id: PathId, merchant: CurrentMerchant, session: DbSession, after: After = 0,
+                         limit: Limit = 50):
+    """Every posting on the account, oldest first: the history its balance is the sum of."""
+    get_account(account_id, merchant, session)  # 404 unless it is this merchant's account
+    rows = session.execute(
+        select(Posting, JournalEntry)
+        .join(JournalEntry, JournalEntry.id == Posting.entry_id)
+        .where(Posting.account_id == account_id, Posting.id > after)
+        .order_by(Posting.id).limit(limit + 1)
+    ).all()
+    page = rows[:limit]
+    return AccountEntryPage(
+        data=[AccountEntryOut(id=posting.id, entry_id=entry.id, kind=entry.kind, amount=posting.amount,
+                              currency=posting.currency, description=entry.description,
+                              reverses_entry_id=entry.reverses_entry_id, created_at=entry.created_at)
+              for posting, entry in page],
+        next_after=page[-1][0].id if len(rows) > limit else None,
+    )
 
 
 @app.post("/transfers", status_code=201, response_model=TransferOut)
