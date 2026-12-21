@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.db import engine
 from app.errors import ApiError
 from app.ledger import transfer
+from app.models import Account
 from tests.helpers import create_account, create_merchant
 
 MERCHANT = 1  # the `accounts` fixture's merchant (ids restart at 1 for every test)
@@ -102,3 +103,17 @@ def test_amount_must_be_a_positive_integer(db, accounts, amount):
     with pytest.raises(ApiError) as error:
         move(external, merchant, amount)
     assert error.value.code == "invalid_amount"
+
+
+def test_the_lock_rereads_an_account_the_session_already_loaded(db, accounts):
+    # SQLAlchemy keeps one object per row per session. Without populate_existing, SELECT ... FOR UPDATE takes
+    # the lock but hands back the object loaded earlier, with its old balance: the check passes on stale data.
+    (merchant, _), (fees, _), (external, _) = accounts[:3]
+    move(external, merchant, 100)
+    with Session(engine) as session:
+        loaded = session.get(Account, merchant)  # kept in a variable: the session only holds weak references
+        assert loaded.available == 100
+        move(merchant, fees, 100)  # another request spends it all
+        with pytest.raises(ApiError, match="Not enough available balance"):
+            transfer(session, MERCHANT, merchant, fees, 100, "EGP")
+    assert balances(db, merchant, fees) == [(0, 0), (100, 100)]

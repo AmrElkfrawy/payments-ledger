@@ -7,11 +7,12 @@ from sqlalchemy.orm import Session
 from app.db import get_session
 from app.errors import ApiError, install_error_handlers
 from app.idempotency import request_fingerprint, run_once
-from app.ledger import transfer
+from app.ledger import capture_hold, create_hold, refund_hold, reverse_entry, transfer, void_hold
 from app.merchants import current_merchant
 from app.models import Account, Merchant
 from app.money import BIGINT_MAX
-from app.schemas import AccountCreate, AccountOut, TransferCreate, TransferOut
+from app.schemas import (AccountCreate, AccountOut, HoldCapture, HoldCreate, HoldOut, RefundCreate, RefundOut,
+                         ReversalOut, TransferCreate, TransferOut)
 
 app = FastAPI(title="Ledger")
 install_error_handlers(app)
@@ -53,5 +54,46 @@ def create_transfer(body: TransferCreate, merchant: CurrentMerchant, session: Db
         entry_id = transfer(session, merchant.id, body.from_account_id, body.to_account_id, body.amount,
                             body.currency, body.description)
         return TransferOut(id=entry_id, **body.model_dump())
+
+    return run_once(session, merchant.id, fingerprint, 201, work)
+
+
+@app.post("/holds", status_code=201, response_model=HoldOut)
+def post_hold(body: HoldCreate, merchant: CurrentMerchant, session: DbSession, fingerprint: Fingerprint):
+    def work():
+        return HoldOut.model_validate(create_hold(session, merchant.id, body.account_id, body.amount, body.currency))
+
+    return run_once(session, merchant.id, fingerprint, 201, work)
+
+
+@app.post("/holds/{hold_id}/capture", response_model=HoldOut)
+def post_capture(hold_id: PathId, body: HoldCapture, merchant: CurrentMerchant, session: DbSession,
+                 fingerprint: Fingerprint):
+    def work():
+        return HoldOut.model_validate(capture_hold(session, merchant.id, hold_id, body.to_account_id, body.amount))
+
+    return run_once(session, merchant.id, fingerprint, 200, work)
+
+
+@app.post("/holds/{hold_id}/void", response_model=HoldOut)
+def post_void(hold_id: PathId, merchant: CurrentMerchant, session: DbSession, fingerprint: Fingerprint):
+    def work():
+        return HoldOut.model_validate(void_hold(session, merchant.id, hold_id))
+
+    return run_once(session, merchant.id, fingerprint, 200, work)
+
+
+@app.post("/refunds", status_code=201, response_model=RefundOut)
+def post_refund(body: RefundCreate, merchant: CurrentMerchant, session: DbSession, fingerprint: Fingerprint):
+    def work():
+        return RefundOut.model_validate(refund_hold(session, merchant.id, body.hold_id, body.amount))
+
+    return run_once(session, merchant.id, fingerprint, 201, work)
+
+
+@app.post("/entries/{entry_id}/reverse", status_code=201, response_model=ReversalOut)
+def post_reversal(entry_id: PathId, merchant: CurrentMerchant, session: DbSession, fingerprint: Fingerprint):
+    def work():
+        return ReversalOut.model_validate(reverse_entry(session, merchant.id, entry_id))
 
     return run_once(session, merchant.id, fingerprint, 201, work)
