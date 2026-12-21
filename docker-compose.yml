@@ -69,5 +69,16 @@ services:
       - "9090:9090"
     depends_on: [api, worker]
 
+  k6: # load tests: loadtest/run.sh
+    image: grafana/k6:latest
+    working_dir: /scripts
+    profiles: [load]
+    environment:
+      BASE_URL: http://api:8000
+    volumes:
+      - ./loadtest:/scripts:ro
+      - ./loadtest/results:/results
+    depends_on: [api]
+
 volumes:
   pgdata:

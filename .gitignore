@@ -9,3 +9,6 @@ CLAUDE.md
 private/
 .hypothesis/
 steps/
+
+# Load test output (numbers that matter go into docs/benchmarks.md)
+loadtest/results/
