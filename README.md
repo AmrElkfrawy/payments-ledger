@@ -49,9 +49,12 @@ A payment of 500 with a 10 fee:
 1. Money is an integer of minor units. One currency per account.
 2. Every journal entry sums to zero per currency (deferred constraint trigger, checked at commit).
 3. Postings are append-only: `UPDATE` and `DELETE` are rejected by a trigger.
-4. Accounts that may not go negative can't: `CHECK (available >= 0)`.
-5. Each account's cached balance equals the sum of its postings (verified by reconciliation).
-6. Every money movement writes its outbox event in the same transaction.
+4. Accounts that may not go negative can't: `CHECK (available >= 0)`, and holds only ever lower
+   what is available: `CHECK (available <= balance)`.
+5. A hold changes state once (active to captured or voided), never again; it can't be deleted
+   and its amount can't change (trigger).
+6. Each account's cached balance equals the sum of its postings (verified by reconciliation).
+7. Every money movement writes its outbox event in the same transaction.
 
 Each invariant has a test that tries to violate it directly in SQL.
 
@@ -91,9 +94,9 @@ All requests use `Authorization: Bearer <api key>`. All `POST` requests require 
 | GET | `/accounts/{id}` | Balance and available amount | Available |
 | POST | `/transfers` | Move money between two accounts | Available |
 | GET | `/accounts/{id}/entries` | Entry history, cursor-paginated | Planned |
-| POST | `/holds` | Reserve money (authorize) | Planned |
-| POST | `/holds/{id}/capture` | Move held money, fully or partially | Planned |
-| POST | `/holds/{id}/void` | Release a hold | Planned |
+| POST | `/holds` | Reserve money (authorize) | Available |
+| POST | `/holds/{id}/capture` | Move held money, fully or partially | Available |
+| POST | `/holds/{id}/void` | Release a hold | Available |
 | POST | `/refunds` | Refund all or part of a captured payment | Planned |
 | POST | `/webhook-endpoints` | Register a URL for events | Planned |
 | GET | `/events` | Events sent to this merchant | Planned |
@@ -106,6 +109,22 @@ API keys look like `ldg_<prefix>_<secret>`. Only the prefix and a SHA-256 hash a
 shown once, when the merchant is created.
 
 Merchants can only see their own data: a request for another merchant's resource returns 404.
+
+### Holds
+
+A hold reserves money without moving it, like a card authorization: `available` drops,
+`balance` stays. Later the hold is either **captured** (all or part of it moves to another
+account in one journal entry, and the rest is released) or **voided** (all of it is released).
+
+```
+POST /holds              {"account_id": 2, "amount": 600, "currency": "EGP"}   balance 1000, available 400
+POST /holds/1/capture    {"to_account_id": 3, "amount": 450}                  balance  550, available 550
+POST /holds/1/capture    ...                                                  409 hold_not_active
+```
+
+A finished hold can't be captured or voided again: `409 hold_not_active`. The hold row is locked
+before its accounts, and its status is checked after the lock, so two captures racing for the same
+hold can't both win.
 
 ### Idempotency
 
@@ -179,9 +198,13 @@ locks, constraints and triggers are what is being tested.
   only balanced ones commit, and the books always sum to zero. CI runs the thorough profile.
 - **Concurrency tests**: 50 threads with their own connections make 1,000 random transfers
   between 5 accounts; no errors, no deadlocks, every balance equals the sum of its postings.
+  40 threads mix 1,000 holds, captures, voids and transfers on the same accounts; no deadlocks,
+  and every account's available amount equals its balance minus its active holds.
 - **API tests**: API keys, merchant isolation (404 for other merchants' data), validation.
 - **Idempotency race**: 20 identical requests with the same key sent at the same moment create
   exactly one transfer; one gets `201`, the others `409` or the replayed `201`.
+- **Hold race**: 20 captures and voids of the same hold at the same moment; exactly one wins,
+  the others get `409 hold_not_active`.
 
 Planned:
 
@@ -205,7 +228,8 @@ docker/              Database init script (creates the test database)
 - [x] Transfers with ordered locks, overdraft protection, append-only postings
 - [x] Merchants, API keys, merchant scoping
 - [x] Idempotency keys
-- [ ] Holds, captures, voids, refunds, reversals
+- [x] Holds, captures, voids
+- [ ] Refunds, reversals
 - [ ] Transactional outbox, webhook worker, signing, retries, replay
 - [ ] Reconciliation job
 - [ ] Structured logs, Prometheus metrics, load tests
