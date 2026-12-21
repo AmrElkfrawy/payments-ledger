@@ -85,6 +85,7 @@ def _lock_active_hold(session: Session, merchant_id: int, hold_id: int) -> Hold:
         .join(Account, Account.id == Hold.account_id)
         .where(Hold.id == hold_id, Account.merchant_id == merchant_id)
         .with_for_update(of=Hold)
+        .execution_options(populate_existing=True)  # see lock_accounts
     )
     if hold is None:
         raise ApiError(404, "hold_not_found", "Hold not found")
@@ -110,6 +111,8 @@ def lock_accounts(session: Session, merchant_id: int, *account_ids: int) -> dict
         .where(Account.id.in_(account_ids), Account.merchant_id == merchant_id)
         .order_by(Account.id)
         .with_for_update()
+        # Overwrite any copy this session already holds: the lock is only useful if we read the locked values.
+        .execution_options(populate_existing=True)
     ).all()
     if len(locked) != len(set(account_ids)):  # missing, or another merchant's: same answer, so ids don't leak
         raise ApiError(404, "account_not_found", "Account not found")
