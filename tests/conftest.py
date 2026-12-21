@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session  # noqa: E402
 from app import merchants  # noqa: E402
 from app.db import engine  # noqa: E402
 from app.main import app  # noqa: E402
-from tests.helpers import ACCOUNTS, create_account, create_merchant  # noqa: E402
+from tests.helpers import ACCOUNTS, create_account, create_merchant, post  # noqa: E402
 
 # Quick by default; CI sets HYPOTHESIS_PROFILE=thorough for many more random cases.
 settings.register_profile("default", max_examples=50)
@@ -67,3 +67,16 @@ def accounts(db):
               for currency, kind, allow_negative in ACCOUNTS]
     db.commit()
     return result
+
+
+@pytest.fixture
+def shop(client, merchant):
+    """A customer account holding 1000 EGP and a merchant account to capture into."""
+    _, headers = merchant
+    open_account = lambda **body: post(client, "/accounts", headers, {"currency": "EGP", "kind": "merchant", **body})
+    bank = open_account(kind="external", allow_negative=True).json()["id"]
+    customer = open_account(kind="customer").json()["id"]
+    target = open_account().json()["id"]
+    post(client, "/transfers", headers,
+         {"from_account_id": bank, "to_account_id": customer, "amount": 1000, "currency": "EGP"})
+    return {"headers": headers, "customer": customer, "shop": target}

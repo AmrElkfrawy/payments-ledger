@@ -46,3 +46,9 @@ def insert_entry(conn, postings, kind="transfer"):
 def post(client, path, headers=None, json=None, key=None):
     """POST through the API with an Idempotency-Key: a fresh random one unless `key` is given."""
     return client.post(path, headers={**(headers or {}), "Idempotency-Key": key or str(uuid.uuid4())}, json=json)
+
+
+def balances(client, headers, account_id):
+    """(balance, available) of an account, read through the API."""
+    account = client.get(f"/accounts/{account_id}", headers=headers).json()
+    return account["balance"], account["available"]

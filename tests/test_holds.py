@@ -8,25 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from app.main import app
-from tests.helpers import create_account, create_merchant, post
-
-
-@pytest.fixture
-def shop(client, merchant):
-    """A customer account holding 1000 EGP and a merchant account to capture into."""
-    _, headers = merchant
-    open_account = lambda **body: post(client, "/accounts", headers, {"currency": "EGP", "kind": "merchant", **body})
-    bank = open_account(kind="external", allow_negative=True).json()["id"]
-    customer = open_account(kind="customer").json()["id"]
-    target = open_account().json()["id"]
-    post(client, "/transfers", headers,
-         {"from_account_id": bank, "to_account_id": customer, "amount": 1000, "currency": "EGP"})
-    return {"headers": headers, "customer": customer, "shop": target}
-
-
-def balances(client, headers, account_id):
-    account = client.get(f"/accounts/{account_id}", headers=headers).json()
-    return account["balance"], account["available"]
+from tests.helpers import balances, create_account, create_merchant, post
 
 
 def hold(client, shop, amount=600):

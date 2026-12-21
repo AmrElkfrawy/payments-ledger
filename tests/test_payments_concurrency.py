@@ -1,4 +1,5 @@
-"""Holds, captures, voids and transfers on the same accounts at once: nothing lost, no deadlocks."""
+"""Holds, captures, voids, refunds, transfers and reversals on the same accounts at once: nothing lost,
+no deadlocks, no rule broken."""
 
 import random
 import threading
@@ -8,17 +9,19 @@ from sqlalchemy.orm import Session
 
 from app.db import engine
 from app.errors import ApiError
-from app.ledger import capture_hold, create_hold, transfer, void_hold
+from app.ledger import capture_hold, create_hold, refund_hold, reverse_entry, transfer, void_hold
 from tests.helpers import create_account, create_merchant
 
 THREADS = 40
 OPERATIONS_PER_THREAD = 25
 ACCOUNT_COUNT = 4
 START_BALANCE = 3_000
-EXPECTED_REFUSALS = {"insufficient_funds", "hold_not_active"}  # normal answers under contention
+# Normal answers when other threads got there first.
+EXPECTED_REFUSALS = {"insufficient_funds", "hold_not_active", "hold_not_captured", "fully_refunded",
+                     "refund_exceeds_capture", "already_reversed"}
 
 
-def test_holds_captures_voids_and_transfers_at_once_keep_every_account_consistent(db):
+def test_every_kind_of_money_movement_at_once_keeps_every_account_consistent(db):
     merchant_id = create_merchant(db)
     external = create_account(db, merchant_id, kind="external", allow_negative=True)
     accounts = [create_account(db, merchant_id) for _ in range(ACCOUNT_COUNT)]
@@ -30,12 +33,13 @@ def test_holds_captures_voids_and_transfers_at_once_keep_every_account_consisten
 
     pool = create_engine(engine.url, pool_size=THREADS, max_overflow=0)
     start, lock = threading.Barrier(THREADS), threading.Lock()
-    hold_ids, refused, errors = [], [0], []
+    hold_ids, entry_ids, refused, errors = [], [], [0], []
 
     def operation(session, rng):
-        action = rng.choice(["hold", "hold", "capture", "void", "transfer"])
+        action = rng.choice(["hold", "hold", "capture", "void", "refund", "transfer", "transfer", "reverse"])
         with lock:
             some_hold = rng.choice(hold_ids) if hold_ids else None
+            some_entry = rng.choice(entry_ids) if entry_ids else None
         if action == "hold" or some_hold is None:
             created = create_hold(session, merchant_id, rng.choice(accounts), rng.randint(1, 800), "EGP")
             session.commit()
@@ -51,9 +55,16 @@ def test_holds_captures_voids_and_transfers_at_once_keep_every_account_consisten
                     raise
         elif action == "void":
             void_hold(session, merchant_id, some_hold)
+        elif action == "refund":
+            refund_hold(session, merchant_id, some_hold, rng.choice([None, 1, 100]))
+        elif action == "reverse" and some_entry is not None:
+            reverse_entry(session, merchant_id, some_entry)
         else:
             from_id, to_id = rng.sample(accounts, 2)
-            transfer(session, merchant_id, from_id, to_id, rng.randint(1, 800), "EGP")
+            entry_id = transfer(session, merchant_id, from_id, to_id, rng.randint(1, 800), "EGP")
+            session.commit()
+            with lock:
+                entry_ids.append(entry_id)
         session.commit()
 
     def worker(seed):
@@ -84,6 +95,8 @@ def test_holds_captures_voids_and_transfers_at_once_keep_every_account_consisten
     assert refused[0] > 0  # contention really happened: some operations had to be refused
     statuses = dict(db.execute(text("SELECT status, count(*) FROM holds GROUP BY status")).all())
     assert statuses.get("captured", 0) > 0 and statuses.get("voided", 0) > 0
+    kinds = dict(db.execute(text("SELECT kind, count(*) FROM journal_entries GROUP BY kind")).all())
+    assert kinds.get("refund", 0) > 0 and kinds.get("reversal", 0) > 0  # every path really ran
 
     # Every account: balance is the sum of its postings, and available is balance minus its active holds.
     rows = db.execute(text("""
@@ -101,3 +114,8 @@ def test_holds_captures_voids_and_transfers_at_once_keep_every_account_consisten
         WHERE h.status = 'captured' AND p.amount <> -h.captured_amount
     """)).all()
     assert mismatched == []
+    over_refunded = db.execute(text("""
+        SELECT h.id FROM holds h JOIN refunds r ON r.hold_id = h.id
+        GROUP BY h.id HAVING sum(r.amount) > max(h.captured_amount)
+    """)).all()
+    assert over_refunded == []
