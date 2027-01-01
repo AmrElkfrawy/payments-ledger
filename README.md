@@ -1,9 +1,13 @@
+<div align="center">
+
 # Payments Ledger
 
 [![CI](https://github.com/AmrElkfrawy/payments-ledger/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AmrElkfrawy/payments-ledger/actions/workflows/ci.yml)
 ![Python 3.13](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+
+</div>
 
 A double-entry payments API that stays correct under **concurrency, retries and failure**.
 Merchants hold accounts, move money between them, and hear about it through signed webhooks.
