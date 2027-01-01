@@ -27,6 +27,18 @@ def test_missing_or_malformed_key_is_401(client, merchant, authorization):
     assert response.json()["error"]["field"] is None
 
 
+def test_openapi_declares_the_api_key(client):
+    """/docs only shows an Authorize button, and only sends the key, if the spec declares Bearer auth."""
+    spec = client.get("/openapi.json").json()
+    schemes = spec["components"].get("securitySchemes", {})
+    bearer = [name for name, scheme in schemes.items() if (scheme["type"], scheme["scheme"]) == ("http", "bearer")]
+    assert len(bearer) == 1
+    for path, methods in spec["paths"].items():
+        for method, operation in methods.items():
+            expected = None if path == "/health" else [{bearer[0]: []}]
+            assert operation.get("security") == expected, f"{method} {path}"
+
+
 def test_wrong_secret_with_a_real_prefix_is_401(client, merchant):
     _, headers = merchant
     real = headers["Authorization"]

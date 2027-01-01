@@ -10,7 +10,8 @@ import hashlib
 import hmac
 import secrets
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -39,12 +40,17 @@ def create_merchant(session: Session, name: str) -> tuple[Merchant, str]:
     return merchant, key
 
 
-def current_merchant(request: Request, authorization: str | None = Header(default=None),
+# Declares Bearer auth in the OpenAPI spec (the Authorize button in /docs).
+# auto_error=False: a missing key gets our own 401 error shape, not FastAPI's.
+bearer = HTTPBearer(auto_error=False, description="Merchant API key: ldg_<prefix>_<secret>")
+
+
+def current_merchant(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
                      session: Session = Depends(get_session)) -> Merchant:
     """FastAPI dependency: the merchant whose API key is in `Authorization: Bearer <key>`, or 401."""
-    scheme, _, key = (authorization or "").partition(" ")
+    key = credentials.credentials if credentials else ""
     parts = key.split("_", 2)  # the secret may contain "_", the prefix never does
-    if scheme != "Bearer" or len(parts) != 3 or parts[0] != "ldg":
+    if len(parts) != 3 or parts[0] != "ldg":
         raise ApiError(401, "unauthorized", "Missing or malformed API key")
 
     merchant = session.scalar(select(Merchant).where(Merchant.api_key_prefix == parts[1]))
