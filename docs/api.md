@@ -1,6 +1,7 @@
 # API reference
 
-Interactive OpenAPI docs are served at `/docs` when the API is running.
+Interactive OpenAPI docs are served at `/docs` when the API is running: click **Authorize** and paste an API key
+(without `Bearer`) to try requests. Postman can import the same spec from `/openapi.json`.
 
 All requests use `Authorization: Bearer <api key>`. All `POST` requests require an
 `Idempotency-Key` header (see [Idempotency](#idempotency)). Every error has the same shape:
